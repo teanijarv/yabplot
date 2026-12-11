@@ -5,7 +5,7 @@
 [![PyPI version](https://img.shields.io/pypi/v/yabplot.svg)](https://pypi.org/project/yabplot/)
 [![Docs](https://github.com/teanijarv/yabplot/actions/workflows/docs.yml/badge.svg)](https://teanijarv.github.io/yabplot/)
 [![Tests](https://github.com/teanijarv/yabplot/actions/workflows/tests.yml/badge.svg)](https://github.com/teanijarv/yabplot/actions/workflows/tests.yml)
-[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.18237144.svg)](https://doi.org/10.5281/zenodo.18237144)
+[![JOSS](https://joss.theoj.org/papers/10.21105/joss.11157/status.svg)](https://doi.org/10.21105/joss.11157)
 
 **yabplot** is a Python library for creating publication-quality 3D brain visualizations. it provides a unified interface for cortical regions, subcortical structures, white matter bundles, connectomes, voxel-wise maps, and vertex-wise maps.
 
@@ -104,4 +104,20 @@ ax = yab.plot_voxelwise(nii_path, threshold='99%', cmap='Reds',
 
 ## acknowledgements
 
-yabplot relies on the extensive work of the neuroimaging community. if you use these atlases in your work, please cite the original authors. if you use this package for any scientific work, please cite the DOI (see more info on [Zenodo](https://doi.org/10.5281/zenodo.18237144)).
+yabplot relies on the extensive work of the neuroimaging community. if you use these atlases in your work, please cite the original authors. if you use this package for any scientific work, please cite the [JOSS paper](https://doi.org/10.21105/joss.11157):
+
+> Anijärv, T. E. (2026). yabplot: yet another brain plot for unified neuroimaging visualization in Python. *Journal of Open Source Software*, 11(128), 11157. https://doi.org/10.21105/joss.11157
+
+```bibtex
+@article{Anijarv2026yabplot,
+  author  = {Anijärv, Toomas Erik},
+  title   = {yabplot: yet another brain plot for unified neuroimaging visualization in Python},
+  journal = {Journal of Open Source Software},
+  year    = {2026},
+  volume  = {11},
+  number  = {128},
+  pages   = {11157},
+  doi     = {10.21105/joss.11157},
+  url     = {https://doi.org/10.21105/joss.11157}
+}
+```
