@@ -99,6 +99,10 @@ def test_prep_data_loads_tsf_paths(tmp_path):
     result_list = prep_data([str(tsf_path)], ["A"], "test_atlas", "tracts")
     assert np.allclose(result_list["A"], [0.1, 0.2, 0.3])
 
+    # pathlib.Path works as well as str
+    result_path = prep_data({"A": tsf_path}, ["A"], "test_atlas", "tracts")
+    assert np.allclose(result_path["A"], [0.1, 0.2, 0.3])
+
 
 def test_plot_tracts_with_tsf_file(tmp_path):
     """Verify that plot_tracts accepts a .tsf file path in data."""

@@ -75,7 +75,7 @@ def prep_data(data, regions, atlas, category):
     #resolve any present tsf paths:
     if isinstance(data, dict):
         data = {
-            key: load_tsf(value) if isinstance(value, str) else value
+            key: load_tsf(value) if isinstance(value, (str, os.PathLike)) else value
             for key, value in data.items()
         }
 
