@@ -12,6 +12,26 @@ def load_gii(gii_path):
     faces = mesh.darrays[1].data
     return verts, faces
 
+def smooth_keep_volume(mesh, n_iter, relaxation_factor):
+    """
+    Laplacian smoothing that keeps the volume of a closed mesh.
+
+    Plain Laplacian smoothing pulls a closed surface toward its centre, so small
+    regions shrink and gaps open between neighbours. After each step the surface
+    is pushed out along its normals by the distance that brings back the starting
+    volume. Open meshes are smoothed without this correction.
+    """
+    volume = abs(mesh.volume)
+    if mesh.n_open_edges > 0 or volume == 0:
+        return mesh.smooth(n_iter=n_iter, relaxation_factor=relaxation_factor)
+    for _ in range(n_iter):
+        mesh = mesh.smooth(n_iter=1, relaxation_factor=relaxation_factor)
+        mesh = mesh.compute_normals(cell_normals=False, auto_orient_normals=True,
+                                    split_vertices=False)
+        offset = (volume - abs(mesh.volume)) / mesh.area
+        mesh.points = mesh.points + offset * mesh.point_data['Normals']
+    return mesh
+
 def load_gii2pv(gii_path, smooth_i=0, smooth_f=0.1):
     """
     Load GIfTI and convert to PyVista format with optional smoothing.
@@ -21,7 +41,7 @@ def load_gii2pv(gii_path, smooth_i=0, smooth_f=0.1):
     smooth_i : int
         Number of smoothing iterations (e.g. 15).
     smooth_f : float
-        Relaxation factor (0.0 to 1.0, e.g. 0.6).
+        Relaxation factor (0.0 to 1.0, e.g. 0.6). Closed meshes keep their volume.
     """
     verts, faces = load_gii(gii_path)
 
@@ -31,10 +51,7 @@ def load_gii2pv(gii_path, smooth_i=0, smooth_f=0.1):
 
     # apply smoothing
     if smooth_i > 0:
-        # use Laplacian smoothing (standard vtkSmoothPolyDataFilter)
-        # note: higher relaxation factors can shrink the mesh significantly
-        # if shrinkage is an issue, could consider mesh.smooth_taubin() instead
-        mesh = mesh.smooth(n_iter=smooth_i, relaxation_factor=smooth_f)
+        mesh = smooth_keep_volume(mesh, smooth_i, smooth_f)
 
     return mesh
 

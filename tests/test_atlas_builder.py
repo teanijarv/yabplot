@@ -82,6 +82,22 @@ def test_build_subcortical_atlas_rounds_float_labels(tmp_path):
     )
 
 
+def test_build_subcortical_atlas_smoothing_keeps_volume(tmp_path):
+    """Default smoothing must not shrink small regions (issue #19).
+
+    Plain Laplacian smoothing (15 iterations, 0.6) pulled small parcels toward their
+    centre, leaving ~25% of their volume and gaps between neighbours.
+    """
+    nii_path = _make_atlas_nifti(tmp_path, label_id=10, label_value=10.0)
+    out_dir = str(tmp_path / "out")
+
+    build_subcortical_atlas(nii_path, {10: "thalamus_l"}, out_dir)
+
+    mesh = pv.read(os.path.join(out_dir, "thalamus_l.vtk"))
+    n_voxels = (nib.load(nii_path).get_fdata() == 10).sum()
+    assert abs(mesh.volume) / n_voxels > 0.85
+
+
 def test_build_subcortical_atlas_missing_region_skips(tmp_path):
     """Verify that a label absent from the volume produces no VTK file."""
     nii_path = _make_atlas_nifti(tmp_path, label_id=10, label_value=10.0)

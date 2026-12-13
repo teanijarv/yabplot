@@ -5,6 +5,7 @@ import nibabel as nib
 import scipy.sparse as sp
 import pyvista as pv
 from skimage import measure
+from .utils import smooth_keep_volume
 from .wrappers import run_wb_import, run_wb_projection
 from .data import get_surface_paths
 from .plotting import plot_cortical, plot_subcortical
@@ -249,6 +250,7 @@ def build_subcortical_atlas(nii_path, labels_dict, out_dir, include_list=None, e
 
     uses the marching cubes algorithm to generate 3D surface meshes for specific 
     regions, applies laplacian smoothing to remove voxel artifacts, and saves them as .vtk files.
+    the smoothing keeps the volume of each region, so small regions do not shrink.
 
     parameters
     ----------
@@ -309,7 +311,8 @@ def build_subcortical_atlas(nii_path, labels_dict, out_dir, include_list=None, e
         print(f"extracting: {name} (id {rid})...")
         
         # run marching cubes to get raw vertices and faces
-        verts, faces, normals, values = measure.marching_cubes(mask, level=0.5)
+        # 'lorensen' gives closed meshes, the default 'lewiner' can leave pinholes
+        verts, faces, normals, values = measure.marching_cubes(mask, level=0.5, method='lorensen')
 
         # apply the nifti affine matrix cleanly using nibabel
         verts_mni = nib.affines.apply_affine(affine, verts)
@@ -320,8 +323,8 @@ def build_subcortical_atlas(nii_path, labels_dict, out_dir, include_list=None, e
         # create the 3d pyvista mesh
         mesh = pv.PolyData(verts_mni, faces_pv)
         
-        # apply laplacian smoothing to melt away the blocky voxel edges
-        mesh = mesh.smooth(n_iter=smooth_i, relaxation_factor=smooth_f)
+        # apply laplacian smoothing to melt away the blocky voxel edges, keeping the volume
+        mesh = smooth_keep_volume(mesh, smooth_i, smooth_f)
         mesh.compute_normals(inplace=True)
 
         # we remove super small structures which would not be visible
