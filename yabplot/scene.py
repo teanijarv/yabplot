@@ -3,6 +3,31 @@ import numpy as np
 import pyvista as pv
 import warnings
 
+from .mesh import make_outline_mesh, scatter_dots, find_visible_points
+
+# 2D-looking styles, these have an outline by default
+OUTLINED_STYLES = ('flat', 'toon', 'sketch')
+
+# shading that is not possible with the lighting parameters, done for each pixel on the graphics card.
+# normalVCVSOutput is the direction of the surface as seen from the camera (z = towards the camera)
+SHADERS = {
+    # two steps of shadow, with the light from the upper left
+    'toon': '''
+        float light = dot(normalVCVSOutput, normalize(vec3(-0.35, 0.45, 1.0)));
+        float shade = 0.80 + 0.11 * smoothstep(0.335, 0.365, light) + 0.09 * smoothstep(0.665, 0.695, light);
+        gl_FragData[0].rgb = ambientColor * shade;
+    ''',
+    # darker where the surface turns away
+    'soft': '''
+        gl_FragData[0].rgb = ambientColor * mix(0.5, 1.0, smoothstep(0.0, 0.85, abs(normalVCVSOutput.z)));
+    ''',
+    # clear in the middle, darker and less transparent towards the edges
+    'glass': '''
+        float rim = pow(1.0 - abs(normalVCVSOutput.z), 2.5);
+        gl_FragData[0] = vec4(0.5 * ambientColor, min(gl_FragData[0].a * (0.2 + 3.7 * rim), 1.0));
+    ''',
+}
+
 def get_shading_preset(style_name):
     """
     Returns a dictionary of lighting parameters for pyvista.add_mesh.
@@ -12,7 +37,12 @@ def get_shading_preset(style_name):
     - 'matte':   (Soft) High ambient, low contrast. Good for reading atlas colors.
     - 'sculpted':(Hard) Stronger shadows, higher contrast. Good for showing anatomy.
     - 'glossy':  (Shiny) Wet/Plastic look with specular highlights.
+    - 'soft':    Darker towards the edges and folds, without a light direction (see SHADERS).
+    - 'flat':    No lighting, only the colors.
+    - 'toon':    Stepped shadows, like in a cartoon (see SHADERS).
+    - 'sketch':  Same as 'flat', the plots add the drawing on top of it.
     """
+    # ambient + 0.9 * diffuse is about 1, so that the brightest parts show the true color
     presets = {
         'default': {
             'lighting': True,
@@ -25,7 +55,7 @@ def get_shading_preset(style_name):
         'matte': {
             'lighting': True,
             'specular': 0.0,
-            'ambient': 0.75,
+            'ambient': 0.82,
             'diffuse': 0.2,
             'specular_power': 0
         },
@@ -33,7 +63,7 @@ def get_shading_preset(style_name):
         'sculpted': {
             'lighting': True,
             'specular': 0.05,
-            'ambient': 0.4,
+            'ambient': 0.46,
             'diffuse': 0.6,
             'specular_power': 10
         },
@@ -41,13 +71,33 @@ def get_shading_preset(style_name):
         'glossy': {
             'lighting': True,
             'specular': 0.3,
-            'ambient': 0.4,
+            'ambient': 0.46,
             'diffuse': 0.6,
             'specular_power': 30
         },
         # flat 2D
         'flat': {
             'lighting': False,
+            'ambient': 1.0,
+            'diffuse': 0.0,
+            'specular': 0.0
+        },
+        # flat 2D under the drawn lines and dots
+        'sketch': {
+            'lighting': False,
+            'ambient': 1.0,
+            'diffuse': 0.0,
+            'specular': 0.0
+        },
+        # only the plain color, the shading is added by a shader
+        'soft': {
+            'lighting': True,
+            'ambient': 1.0,
+            'diffuse': 0.0,
+            'specular': 0.0
+        },
+        'toon': {
+            'lighting': True,
             'ambient': 1.0,
             'diffuse': 0.0,
             'specular': 0.0
@@ -183,16 +233,122 @@ def setup_plotter(sel_views, layout, figsize, display_type, needs_bottom_row=Tru
     plotter.set_background('white')
     return plotter, ncols, nrows
 
-def add_context_to_view(plotter, bmesh, view_side, alpha, color, **kwargs):
+def add_shader(actor, name):
     """
-    Adds context mesh. Lighting parameters are passed via **kwargs.
+    Adds the shading of SHADERS to an actor. Does nothing for the styles that only need lighting parameters.
     """
-    if not bmesh: return
+    if name not in SHADERS: return
+    # plain lines have no surface to shade, they keep their colors
+    if actor.mapper.dataset.n_lines > 0 and not actor.prop.render_lines_as_tubes: return
+    actor.prop.interpolation = 'phong'
+    actor.prop.lighting = True
+    actor.prop.ambient, actor.prop.diffuse, actor.prop.specular = 1.0, 0.0, 0.0
+    actor.GetShaderProperty().AddFragmentShaderReplacement(
+        '//VTK::Light::Impl', True, '//VTK::Light::Impl\n' + SHADERS[name], False)
+
+def add_context_to_view(plotter, bmesh, view_side, alpha, color, bmesh_style='default', **kwargs):
+    """
+    Adds context mesh. Lighting parameters are passed via **kwargs. Returns the added actors.
+
+    Styles:
+    - 'default': The same transparency everywhere.
+    - 'glass':   Clear in the middle and darker towards the edges.
+    """
+    if bmesh_style not in ('default', 'glass'):
+        print(f"Warning: Context brain style '{bmesh_style}' not found. Using 'default'. Options: ['default', 'glass']")
+    actors = []
+    if not bmesh: return actors
     for h, mesh in bmesh.items():
         if (view_side == 'L' and h == 'R') or (view_side == 'R' and h == 'L'): continue
-        plotter.add_mesh(mesh, color=color, opacity=alpha,
-                         smooth_shading=True, show_edges=False,
-                         **kwargs)
+        actor = plotter.add_mesh(mesh, color=color, opacity=alpha,
+                                 smooth_shading=True, show_edges=False,
+                                 **kwargs)
+        if bmesh_style == 'glass':
+            actor.prop.culling = 'back'
+            actor.ForceTranslucentOn()
+            add_shader(actor, 'glass')
+        actors.append(actor)
+    return actors
+
+def get_outline_kwargs(outline, style, line_width=0.6):
+    """
+    Returns the settings of the outline as a dictionary, or None if there should be no outline.
+    """
+    if outline is None:
+        outline = style in OUTLINED_STYLES
+    if outline is False:
+        return None
+    kwargs = {'color': 'black', 'line_width': line_width, 'lighting': False}
+    if isinstance(outline, dict):
+        kwargs.update(outline)
+    return kwargs
+
+def add_outline_to_view(plotter, mesh, line_width, depth_offset=0, culling='front', **kwargs):
+    """
+    Adds an outline around a closed mesh: a slightly larger copy that only shows its far side,
+    so it looks right from any angle.
+
+    With a depth_offset (about 200 per mm) the outline is drawn as if it was further away. This way
+    tubes that run close to each other get one common outline instead of one each.
+    """
+    actor = plotter.add_mesh(make_outline_mesh(mesh, line_width), culling=culling, reset_camera=False, **kwargs)
+    actor.mapper.SetResolveCoincidentTopologyToPolygonOffset()
+    actor.mapper.SetRelativeCoincidentTopologyPolygonOffsetParameters(0, depth_offset)
+    # same camera framing with and without an outline
+    actor.UseBoundsOff()
+    return actor
+
+def add_drawing_to_view(plotter, mesh, view_pos, line_width=0.7, color='black', opacity=1.0,
+                        dots=True, see_through=False):
+    """
+    Draws a surface for the 'sketch' style: an outline where it turns out of sight and
+    small dots where it turns away from the camera. The drawing only fits the given view.
+    With a line_width of 0 only the dots are drawn.
+
+    With see_through, the hidden parts are left out here, as there is no solid surface
+    in the scene that would cover them. Returns the added actors.
+    """
+    view_pos = np.array(view_pos, dtype=float)
+    kwargs = dict(color=color, opacity=opacity, lighting=False, reset_camera=False)
+    actors = []
+
+    # 1 = facing the camera, 0 = seen edge-on
+    mesh = mesh.triangulate()
+    mesh['Facing'] = mesh.point_normals @ view_pos
+
+    if line_width > 0:
+        outline = mesh.contour([0], scalars='Facing')
+        if see_through and outline.n_points > 0:
+            # keep only the lines whose points are all visible
+            outline['Visible'] = find_visible_points(mesh, outline.points, view_pos).astype(float)
+            outline = outline.remove_cells(outline.point_data_to_cell_data()['Visible'] < 1)
+        if outline.n_lines > 0:
+            tube = outline.strip().tube(radius=line_width / 2, n_sides=8)
+            actors.append(plotter.add_mesh(tube, **kwargs))
+
+    if dots:
+        points = scatter_dots(mesh, (1 - np.abs(mesh['Facing'])) ** 3)
+        if see_through and len(points) > 0:
+            points = points[find_visible_points(mesh, points, view_pos)]
+        if len(points) > 0:
+            # slightly in front of the surface so that they are not hidden by it
+            disc = pv.Polygon(radius=0.08, normal=view_pos, n_sides=6)
+            discs = pv.PolyData(points + 0.3 * view_pos).glyph(geom=disc, scale=False, orient=False)
+            actors.append(plotter.add_mesh(discs, **kwargs))
+
+    return actors
+
+def add_context_drawing_to_view(plotter, bmesh, view_cfg):
+    """
+    Draws the context mesh for the 'sketch' style, on top of the transparent one.
+    """
+    actors = []
+    if not bmesh: return actors
+    for h, mesh in bmesh.items():
+        if (view_cfg['side'] == 'L' and h == 'R') or (view_cfg['side'] == 'R' and h == 'L'): continue
+        actors += add_drawing_to_view(plotter, mesh, view_cfg['pos'], line_width=0.5,
+                                      color='#555555', opacity=0.5, see_through=True)
+    return actors
 
 def set_camera(plotter, view_cfg, zoom=1.0, distance=200):
     plotter.camera.position = tuple(p * distance for p in view_cfg['pos'])

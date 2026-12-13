@@ -31,7 +31,9 @@ from .mesh import (
 
 from .scene import (
     get_view_configs, prepare_plotter, setup_plotter, add_context_to_view,
-    set_camera, finalize_plot, get_shading_preset, add_colorbars
+    set_camera, finalize_plot, get_shading_preset, add_colorbars,
+    add_shader, get_outline_kwargs, add_outline_to_view,
+    add_drawing_to_view, add_context_drawing_to_view
 )
 
 
@@ -139,7 +141,7 @@ def _render_cortical_views(lh_v, lh_f, lh_vals, rh_v, rh_f, rh_vals, is_cat,
                            views, layout, figsize, cmap, vminmax, nan_color,
                            style, zoom, proc_vertices, display_type, export_path,
                            lut_colors=None, max_id=None,
-                           contour_layers=None):
+                           contour_layers=None, outline=None):
     """Internal helper to render cortical data."""
 
     # setup colors and vminmax
@@ -179,6 +181,7 @@ def _render_cortical_views(lh_v, lh_f, lh_vals, rh_v, rh_f, rh_vals, is_cat,
     ax, display_type, figsize = prepare_plotter(ax, display_type, sel_views, layout, figsize)
     plotter, ncols, nrows = setup_plotter(sel_views, layout, figsize, display_type)
     shading_params = get_shading_preset(style)
+    outline_kwargs = get_outline_kwargs(outline, style)
     scalar_bar_mapper = None
 
     for i, (name, cfg) in enumerate(sel_views.items()):
@@ -195,7 +198,8 @@ def _render_cortical_views(lh_v, lh_f, lh_vals, rh_v, rh_f, rh_vals, is_cat,
 
         # brain meshes
         for b_mesh in view_bases:
-            plotter.add_mesh(b_mesh, color=nan_color, smooth_shading=True, **shading_params)
+            actor = plotter.add_mesh(b_mesh, color=nan_color, smooth_shading=True, **shading_params)
+            add_shader(actor, style)
 
         # data vertices
         for p_mesh in view_pieces:
@@ -207,6 +211,7 @@ def _render_cortical_views(lh_v, lh_f, lh_vals, rh_v, rh_f, rh_vals, is_cat,
                 n_colors=n_colors, nan_color=nan_color, show_scalar_bar=False,
                 smooth_shading=True, interpolate_before_map=interp, **shading_params
             )
+            add_shader(actor, style)
             if scalar_bar_mapper is None: scalar_bar_mapper = actor.mapper
 
         # draw region boundary contours if requested
@@ -217,6 +222,14 @@ def _render_cortical_views(lh_v, lh_f, lh_vals, rh_v, rh_f, rh_vals, is_cat,
                         continue
                     if cfg['side'] in [side_key, 'both']:
                         plotter.add_mesh(c_mesh, **ckw)
+
+        # draw the outline and the shading of a sketch
+        for v, f, raw, side_key in [(lh_v, lh_f, lh_vals, 'L'), (rh_v, rh_f, rh_vals, 'R')]:
+            if cfg['side'] not in [side_key, 'both']: continue
+            if outline_kwargs:
+                add_outline_to_view(plotter, make_cortical_mesh(v, f, raw), **outline_kwargs)
+            if style == 'sketch':
+                add_drawing_to_view(plotter, make_cortical_mesh(v, f, raw), cfg['pos'], line_width=0)
 
         set_camera(plotter, cfg, zoom=zoom)
         plotter.hide_axes()
@@ -251,7 +264,7 @@ def get_base_name(name):
 def plot_cortical(data=None, atlas=None, custom_atlas_path=None, ax=None, cbar_kwargs=None, views=None, layout=None,
                   bmesh='midthickness', figsize=None, cmap='coolwarm', vminmax=[None, None],
                   nan_color=(1.0, 1.0, 1.0), style='default', zoom=1.2, proc_vertices='sharp',
-                  display_type='matplotlib', export_path=None, contours=False):
+                  display_type='matplotlib', export_path=None, contours=False, outline=None):
     """
     Visualize data on the cortical surface using a specified atlas.
 
@@ -290,7 +303,10 @@ def plot_cortical(data=None, atlas=None, custom_atlas_path=None, ax=None, cbar_k
     nan_color : tuple or str, optional
         Color for regions with missing (NaN) data or the medial wall. Default is white.
     style : str, optional
-        Lighting preset ('default', 'matte', 'glossy', 'sculpted', 'flat').
+        3D-looking ('default', 'matte', 'glossy', 'sculpted', 'soft') or 2D-looking style
+        ('flat', 'toon', 'sketch'). The 2D-looking ones have an `outline` by default. The dots
+        and lines of a 'sketch' are drawn for the camera angle of each view, so they do not
+        follow when the brain is rotated.
     zoom : float, optional
         Camera zoom level. >1.0 zooms in, <1.0 zooms out. Default is 1.2.
     proc_vertices : str or None, optional
@@ -319,6 +335,11 @@ def plot_cortical(data=None, atlas=None, custom_atlas_path=None, ax=None, cbar_k
           those regions only, default style.
         - **region dict** (values are dicts): only the listed regions, each
           style dict merged with the global defaults. Same keys as style dict.
+    outline : bool or dict, optional
+        Draw an outline around the brain and its folds (`contours` is for the borders between
+        regions). By default it is drawn for the 2D-looking styles ('flat', 'toon' and 'sketch')
+        and left out for the others. Use True or False to choose, or a dict to change its look,
+        e.g. ``{'color': 'gray', 'line_width': 1.0}`` (width in mm, default is black and 0.6).
 
     Returns
     -------
@@ -369,7 +390,7 @@ def plot_cortical(data=None, atlas=None, custom_atlas_path=None, ax=None, cbar_k
         lh_v, lh_f, lh_vals_raw, rh_v, rh_f, rh_vals_raw, is_cat, ax, cbar_kwargs,
         views, layout, figsize, cmap, vminmax, nan_color, style,
         zoom, proc_vertices, display_type, export_path, lut_colors, max_id,
-        contour_layers
+        contour_layers, outline
     )
 
 
@@ -378,7 +399,7 @@ def plot_cortical(data=None, atlas=None, custom_atlas_path=None, ax=None, cbar_k
 
 def plot_vertexwise(lh, rh, scalars='Data', ax=None, cbar_kwargs=None, views=None, layout=None, figsize=None,
                     cmap='coolwarm', vminmax=[None, None], nan_color=(1.0, 1.0, 1.0), style='default', zoom=1.2,
-                    display_type='matplotlib', export_path=None, lut=None, proc_vertices='sharp'):
+                    display_type='matplotlib', export_path=None, lut=None, proc_vertices='sharp', outline=None):
     """
     Visualize arbitrary per-vertex scalar data on a user-supplied brain mesh.
 
@@ -409,7 +430,10 @@ def plot_vertexwise(lh, rh, scalars='Data', ax=None, cbar_kwargs=None, views=Non
     nan_color : tuple or str, optional
         Color for NaN vertices. Default is white.
     style : str, optional
-        Lighting preset ('default', 'matte', 'glossy', 'sculpted', 'flat').
+        3D-looking ('default', 'matte', 'glossy', 'sculpted', 'soft') or 2D-looking style
+        ('flat', 'toon', 'sketch'). The 2D-looking ones have an `outline` by default. The dots
+        and lines of a 'sketch' are drawn for the camera angle of each view, so they do not
+        follow when the brain is rotated.
     zoom : float, optional
         Camera zoom level. Default is 1.2.
     display_type : {'matplotlib', 'interactive', 'pyvista', 'object'}, optional
@@ -430,6 +454,11 @@ def plot_vertexwise(lh, rh, scalars='Data', ax=None, cbar_kwargs=None, views=Non
         provided (continuous data is always plotted as is).
         Set to None to not perform.
         'sharp': Applies sharpening of the resolution of different color vertices (default).
+    outline : bool or dict, optional
+        Draw an outline around the brain and its folds. By default it is drawn for the 2D-looking
+        styles ('flat', 'toon' and 'sketch') and left out for the others. Use True or False to choose,
+        or a dict to change its look, e.g. ``{'color': 'gray', 'line_width': 1.0}`` (width in mm,
+        default is black and 0.6).
 
     Returns
     -------
@@ -496,7 +525,8 @@ def plot_vertexwise(lh, rh, scalars='Data', ax=None, cbar_kwargs=None, views=Non
     return _render_cortical_views(
         lh_v, lh_f, lh_vals_raw, rh_v, rh_f, rh_vals_raw, is_cat, ax, cbar_kwargs,
         views, layout, figsize, cmap, vminmax, nan_color, style,
-        zoom, proc_vertices, display_type, export_path, lut_colors=lut, max_id=max_id
+        zoom, proc_vertices, display_type, export_path, lut_colors=lut, max_id=max_id,
+        outline=outline
     )
 
 
@@ -509,7 +539,7 @@ def plot_subcortical(data=None, atlas=None, custom_atlas_path=None, ax=None, cba
                      bmesh_alpha=0.15, bmesh_color='lightgray', zoom=1.2, display_type='matplotlib',
                      export_path=None, custom_atlas_proc=dict(smooth_i=15, smooth_f=0.6),
                      atlas_color_seed=42, plot_regions_separately=False,
-                     shared_hemisphere_colors=False):
+                     shared_hemisphere_colors=False, outline=None, bmesh_style='default'):
     """
     Visualize data on the subcortical structures using a specified atlas.
 
@@ -548,7 +578,10 @@ def plot_subcortical(data=None, atlas=None, custom_atlas_path=None, ax=None, cba
     nan_alpha : float, optional
         Opacity (0.0 to 1.0) for regions with no data. Set to 0.0 to hide them.
     style : str, optional
-        Lighting preset ('default', 'matte', 'glossy', 'sculpted', 'flat').
+        3D-looking ('default', 'matte', 'glossy', 'sculpted', 'soft') or 2D-looking style
+        ('flat', 'toon', 'sketch'). The 2D-looking ones have an `outline` by default. The dots
+        and lines of a 'sketch' are drawn for the camera angle of each view, so they do not
+        follow when the brain is rotated.
     bmesh : pyvista.PolyData or dict, optional
         Configure background context brain mesh. Accepts a string
         (e.g., 'midthickness', 'white', 'swm', etc), single PolyData (used for both hemispheres)
@@ -599,6 +632,15 @@ def plot_subcortical(data=None, atlas=None, custom_atlas_path=None, ax=None, cba
         way keep their own color.
         Only applies in atlas (no-data) mode; ignored when `data` is given. If False
         (default), every region is assigned its own independent color.
+    outline : bool or dict, optional
+        Draw an outline around each region. By default it is drawn for the 2D-looking
+        styles ('flat', 'toon' and 'sketch') and left out for the others. Use True or False to choose,
+        or a dict to change its look, e.g. ``{'color': 'gray', 'line_width': 1.0}`` (width in mm,
+        default is black and 0.6). Regions made transparent with `nan_alpha` get no
+        outline. With `plot_regions_separately`, the 'flat' style has no outline by default.
+    bmesh_style : {'default', 'glass'}, optional
+        Look of the context brain. 'default' has the same transparency everywhere, 'glass' is clear
+        in the middle and darker towards the edges, so it covers less of the data.
 
     Returns
     -------
@@ -670,6 +712,10 @@ def plot_subcortical(data=None, atlas=None, custom_atlas_path=None, ax=None, cba
 
     # get shading parameters from style
     shading_params = get_shading_preset(style)
+    # the separate images of the 'flat' style are often traced, so they only get an outline on request
+    if outline is None and plot_regions_separately and style == 'flat':
+        outline = False
+    outline_kwargs = get_outline_kwargs(outline, style)
 
     if plot_regions_separately:
         # per-region output; export_path is always a directory here
@@ -702,7 +748,7 @@ def plot_subcortical(data=None, atlas=None, custom_atlas_path=None, ax=None, cba
                 indiv_plotter = pv.Plotter(off_screen=True, window_size=region_window_size)
                 indiv_plotter.set_background('white')
                 add_context_to_view(indiv_plotter, ctx_meshes, cfg['side'], bmesh_alpha,
-                                    bmesh_color, **shading_params)
+                                    bmesh_color, bmesh_style, **shading_params)
 
                 region_actors = {}
                 for name, mesh in meshes.items():
@@ -726,12 +772,20 @@ def plot_subcortical(data=None, atlas=None, custom_atlas_path=None, ax=None, cba
                         props.update({'color': d_atlas_colors[name], 'opacity': 1.0})
 
                     region_actors[name] = indiv_plotter.add_mesh(mesh, **props)
+                    add_shader(region_actors[name], style)
 
                 # frame the camera on all regions before hiding the non-targets, so each
                 # region keeps its true position and size (hidden actors are not framed)
                 set_camera(indiv_plotter, cfg, zoom=zoom)
                 for name, actor in region_actors.items():
                     actor.SetVisibility(name == target_name)
+                opacity = region_actors[target_name].prop.opacity
+                if outline_kwargs and opacity == 1:
+                    add_outline_to_view(indiv_plotter, meshes[target_name], **outline_kwargs)
+                if style == 'sketch':
+                    add_context_drawing_to_view(indiv_plotter, ctx_meshes, cfg)
+                    add_drawing_to_view(indiv_plotter, meshes[target_name], cfg['pos'], line_width=0,
+                                        opacity=opacity)
                 indiv_plotter.hide_axes()
 
                 if do_export:
@@ -766,7 +820,10 @@ def plot_subcortical(data=None, atlas=None, custom_atlas_path=None, ax=None, cba
 
         # add context (uses style kwargs for consistent lighting)
         add_context_to_view(plotter, ctx_meshes, cfg['side'], bmesh_alpha, bmesh_color,
-                            **shading_params)
+                            bmesh_style, **shading_params)
+
+        if style == 'sketch':
+            add_context_drawing_to_view(plotter, ctx_meshes, cfg)
 
         # add regions
         for name, mesh in meshes.items():
@@ -794,6 +851,12 @@ def plot_subcortical(data=None, atlas=None, custom_atlas_path=None, ax=None, cba
                 props.update({'color': color, 'opacity': 1.0})
 
             actor = plotter.add_mesh(mesh, **props)
+            add_shader(actor, style)
+            # an outline would shine through transparent regions
+            if outline_kwargs and props['opacity'] == 1:
+                add_outline_to_view(plotter, mesh, **outline_kwargs)
+            if style == 'sketch':
+                add_drawing_to_view(plotter, mesh, cfg['pos'], line_width=0, opacity=props['opacity'])
 
             if data is not None and scalar_bar_mapper is None and 'scalars' in props:
                  scalar_bar_mapper = actor.mapper
@@ -879,7 +942,7 @@ def plot_tracts(data=None, atlas=None, custom_atlas_path=None, ax=None, cbar_kwa
                 bmesh='midthickness', bmesh_alpha=0.15, bmesh_color='lightgray',
                 zoom=1.2, orientation_coloring=False, display_type='matplotlib',
                 tract_kwargs=dict(render_lines_as_tubes=True, line_width=1.2),
-                export_path=None):
+                export_path=None, outline=None, bmesh_style='default'):
     """
     Visualize data on the white matter tractography bundles using a specified atlas.
 
@@ -918,7 +981,10 @@ def plot_tracts(data=None, atlas=None, custom_atlas_path=None, ax=None, cbar_kwa
     nan_alpha : float, optional
         Opacity (0.0 to 1.0) for regions with no data. Set to 0.0 to hide them.
     style : str, optional
-        Lighting preset ('default', 'matte', 'glossy', 'sculpted', 'flat').
+        3D-looking ('default', 'matte', 'glossy', 'sculpted', 'soft') or 2D-looking style
+        ('flat', 'toon', 'sketch'). The 2D-looking ones have an `outline` by default. The dots
+        and lines of a 'sketch' are drawn for the camera angle of each view, so they do not
+        follow when the brain is rotated.
     bmesh : pyvista.PolyData or dict, optional
         Configure background context brain mesh. Accepts a string
         (e.g., 'midthickness', 'white', 'swm', etc), single PolyData (used for both hemispheres)
@@ -942,6 +1008,17 @@ def plot_tracts(data=None, atlas=None, custom_atlas_path=None, ax=None, cbar_kwa
         'object': returns the raw pyvista plotter object.
     export_path : str, optional
         If provided, saves the final figure to this path (e.g., 'figure.png').
+    outline : bool or dict, optional
+        Draw an outline around the tracts. By default it is drawn for the 2D-looking
+        styles ('flat', 'toon' and 'sketch') and left out for the others. Use True or False to choose,
+        or a dict to change its look, e.g. ``{'color': 'gray', 'line_width': 1.0}`` (width in mm,
+        default is black and 0.35). To leave room for it, only up to every 5th streamline is
+        shown, as a thicker tube. The size of a bundle then does not tell its number of
+        streamlines, and `line_width` in `tract_kwargs` has no effect. Transparent tracts get
+        no outline.
+    bmesh_style : {'default', 'glass'}, optional
+        Look of the context brain. 'default' has the same transparency everywhere, 'glass' is clear
+        in the middle and darker towards the edges, so it covers less of the data.
 
     Returns
     -------
@@ -998,6 +1075,7 @@ def plot_tracts(data=None, atlas=None, custom_atlas_path=None, ax=None, cbar_kwa
     plotter.enable_depth_peeling(number_of_peels=10)
     plotter.enable_anti_aliasing('msaa') # smooth lines
     shading_params = get_shading_preset(style)
+    outline_kwargs = get_outline_kwargs(outline, style, line_width=0.35)
     scalar_bar_mapper = None
 
     # pre-calculate side tokens for all tracts to avoid regex in loops
@@ -1010,7 +1088,10 @@ def plot_tracts(data=None, atlas=None, custom_atlas_path=None, ax=None, cbar_kwa
         plotter.subplot(i // ncols, i % ncols)
 
         # add context (passed shading params to context mesh)
-        add_context_to_view(plotter, ctx_meshes, cfg['side'], bmesh_alpha, bmesh_color, **shading_params)
+        add_context_to_view(plotter, ctx_meshes, cfg['side'], bmesh_alpha, bmesh_color, bmesh_style, **shading_params)
+
+        if style == 'sketch':
+            add_context_drawing_to_view(plotter, ctx_meshes, cfg)
 
         # add tracts
         for name in tract_names:
@@ -1084,7 +1165,17 @@ def plot_tracts(data=None, atlas=None, custom_atlas_path=None, ax=None, cbar_kwa
                     'color': color, 'opacity': alpha
                 })
 
+            # fewer but thicker streamlines, so that there is room for the outline
+            if outline_kwargs:
+                step = int(np.clip(pv_mesh.n_lines // 20, 1, 5))
+                pv_mesh = pv_mesh.remove_cells(np.arange(pv_mesh.n_cells) % step != 0)
+                pv_mesh = pv_mesh.tube(radius=0.4, n_sides=6)
+                # an outline would shine through transparent tracts
+                if props['opacity'] == 1:
+                    add_outline_to_view(plotter, pv_mesh, depth_offset=800, **outline_kwargs)
+
             actor = plotter.add_mesh(pv_mesh, **props)
+            add_shader(actor, style)
 
             if data is not None and not orientation_coloring and scalar_bar_mapper is None and 'scalars' in props:
                 scalar_bar_mapper = actor.mapper
@@ -1303,7 +1394,8 @@ def plot_connectome(matrix=None, atlas=None, custom_atlas_path=None, ax=None, cb
                     edge_scaling=1.0, edge_cmap='coolwarm', edge_color=None, edge_alpha=1.0,
                     edge_vminmax=[None, None], edge_curve=0.1, directed=False,
                     style='default', bmesh_type='midthickness', bmesh_alpha=0.15,
-                    bmesh_color='lightgray', zoom=1.2, display_type='matplotlib', export_path=None):
+                    bmesh_color='lightgray', zoom=1.2, display_type='matplotlib', export_path=None,
+                    outline=None, bmesh_style='default'):
     """
     visualizes an n x n connectivity matrix as a 3d network in the brain.
 
@@ -1357,7 +1449,10 @@ def plot_connectome(matrix=None, atlas=None, custom_atlas_path=None, ax=None, cb
     directed : bool, optional
         if true, renders asymmetrical connections (full matrix instead of upper triangle).
     style : str, optional
-        lighting/shading preset ('default', 'matte', 'glossy', etc.).
+        3D-looking ('default', 'matte', 'glossy', 'sculpted', 'soft') or 2D-looking style
+        ('flat', 'toon', 'sketch'). The 2D-looking ones have an `outline` by default. The dots
+        and lines of a 'sketch' are drawn for the camera angle of each view, so they do not
+        follow when the brain is rotated.
     bmesh_type : str, optional
         surface to render as context (e.g., 'midthickness'). default is 'midthickness'.
     bmesh_alpha : float, optional
@@ -1373,6 +1468,14 @@ def plot_connectome(matrix=None, atlas=None, custom_atlas_path=None, ax=None, cb
         'object': returns the raw pyvista plotter object.
     export_path : str, optional
         path to save the exported image.
+    outline : bool or dict, optional
+        Draw an outline around the nodes. By default it is drawn for the 2D-looking
+        styles ('flat', 'toon' and 'sketch') and left out for the others. Use True or False to choose,
+        or a dict to change its look, e.g. ``{'color': 'gray', 'line_width': 1.0}`` (width in mm,
+        default is black and 0.4).
+    bmesh_style : {'default', 'glass'}, optional
+        Look of the context brain. 'default' has the same transparency everywhere, 'glass' is clear
+        in the middle and darker towards the edges, so it covers less of the data.
 
     returns
     -------
@@ -1507,12 +1610,22 @@ def plot_connectome(matrix=None, atlas=None, custom_atlas_path=None, ax=None, cb
 
     plotter, ncols, nrows = setup_plotter(sel_views, layout, figsize, display_type, needs_bottom_row=needs_bottom)
     shading_params = get_shading_preset(style)
+    outline_kwargs = get_outline_kwargs(outline, style, line_width=0.4)
     node_mapper, edge_mapper = None, None
 
     # render loop over views
     for i, (view_name, cfg) in enumerate(sel_views.items()):
         plotter.subplot(i // ncols, i % ncols)
-        add_context_to_view(plotter, bmesh, cfg['side'], bmesh_alpha, bmesh_color, **shading_params)
+        add_context_to_view(plotter, bmesh, cfg['side'], bmesh_alpha, bmesh_color, bmesh_style, **shading_params)
+
+        if style == 'sketch':
+            add_context_drawing_to_view(plotter, bmesh, cfg)
+            add_drawing_to_view(plotter, nodes_mesh, cfg['pos'], line_width=0)
+            if merged_edges is not None and outline_kwargs:
+                add_outline_to_view(plotter, merged_edges, depth_offset=200, **{
+                    **outline_kwargs, 'line_width': 0.08, 'opacity': 0.5 * edge_alpha})
+        if outline_kwargs:
+            add_outline_to_view(plotter, nodes_mesh, **outline_kwargs)
 
         # render nodes
         node_props = shading_params.copy()
@@ -1520,6 +1633,7 @@ def plot_connectome(matrix=None, atlas=None, custom_atlas_path=None, ax=None, cb
         if not rgb_mode: node_props.update({'cmap': node_cmap, 'clim': [n_vmin, n_vmax]})
 
         n_actor = plotter.add_mesh(nodes_mesh, **node_props)
+        add_shader(n_actor, style)
         if not rgb_mode and node_mapper is None: node_mapper = n_actor.mapper
 
         # render edges
@@ -1532,6 +1646,7 @@ def plot_connectome(matrix=None, atlas=None, custom_atlas_path=None, ax=None, cb
                 edge_props.update({'scalars': 'Connectivity', 'cmap': edge_cmap, 'clim': [e_vmin, e_vmax]})
 
             e_actor = plotter.add_mesh(merged_edges, **edge_props)
+            add_shader(e_actor, style)
             if edge_color is None and edge_mapper is None: edge_mapper = e_actor.mapper
 
         set_camera(plotter, cfg, zoom=zoom)
@@ -1563,7 +1678,7 @@ def plot_voxelwise(nii_path, threshold='95%', n_levels=20, ax=None, cbar_kwargs=
                    vminmax=[None, None], blur_sigma=0.0, smooth_i=0, smooth_f=0.0,
                    style='default', bmesh='midthickness', bmesh_alpha=0.15, 
                    bmesh_color='lightgray', ignore_bmesh=True, zoom=1.2, 
-                   display_type='matplotlib', export_path=None):
+                   display_type='matplotlib', export_path=None, outline=None, bmesh_style='default'):
     """
     Visualize 3D voxelwise data from a NIfTI file by extracting it as surface meshes.
 
@@ -1602,7 +1717,11 @@ def plot_voxelwise(nii_path, threshold='95%', n_levels=20, ax=None, cbar_kwargs=
     smooth_f : float, optional
         Relaxation factor for mesh smoothing.
     style : str, optional
-        Lighting preset ('default', 'matte', 'glossy', 'sculpted', 'flat').
+        3D-looking ('default', 'matte', 'glossy', 'sculpted', 'soft') or 2D-looking style
+        ('flat', 'toon', 'sketch'). The 2D-looking ones have an `outline` by default. The dots
+        and lines of a 'sketch' are drawn for the camera angle of each view, so they do not
+        follow when the brain is rotated. The data itself always keeps its exact colors, so the
+        style only changes the context brain and the lines that are drawn on the data.
     bmesh : str, dict, or pyvista.PolyData, optional
         Background context brain mesh. Accepts the name of a built-in mesh
         (e.g. 'midthickness', 'pial'; see `get_available_resources('bmesh')`),
@@ -1622,6 +1741,15 @@ def plot_voxelwise(nii_path, threshold='95%', n_levels=20, ax=None, cbar_kwargs=
         Rendering backend and return type. Default is 'matplotlib'.
     export_path : str, optional
         If provided, saves the final figure to this path.
+    outline : bool or dict, optional
+        Draw an outline around the clusters, and thinner lines inside of them at every few
+        levels, like in a contour map. By default it is drawn for the 2D-looking
+        styles ('flat', 'toon' and 'sketch') and left out for the others. Use True or False to choose,
+        or a dict to change its look, e.g. ``{'color': 'gray', 'line_width': 1.0}`` (width in mm,
+        default is black and 0.6).
+    bmesh_style : {'default', 'glass'}, optional
+        Look of the context brain. 'default' has the same transparency everywhere, 'glass' is clear
+        in the middle and darker towards the edges, so it covers less of the data.
 
     Returns
     -------
@@ -1720,7 +1848,13 @@ def plot_voxelwise(nii_path, threshold='95%', n_levels=20, ax=None, cbar_kwargs=
     plotter.enable_depth_peeling(number_of_peels=20)
     plotter.enable_anti_aliasing('msaa')
     shading_params = get_shading_preset(style)
+    outline_kwargs = get_outline_kwargs(outline, style)
     scalar_bar_mapper = None
+
+    # outline of the clusters and thinner lines every few levels, like a contour map
+    line_step = max(1, int(n_levels) // 5)
+    line_levels = {val: 1.0 if i == 0 else 0.5 for levels in (pos_levels, neg_levels)
+                   for i, val in enumerate(levels[::line_step])}
 
     # load context brain mesh
     ctx_meshes = load_bmesh(bmesh)
@@ -1731,6 +1865,12 @@ def plot_voxelwise(nii_path, threshold='95%', n_levels=20, ax=None, cbar_kwargs=
 
         # base depth offset: push entire voxel group relative to brain
         voxel_group_base = -20000.0 if ignore_bmesh else 20000.0
+        # the outlines go between the shells, so only the adding order should matter
+        if outline_kwargs or style == 'sketch': voxel_group_base *= 5
+
+        def set_depth_offset(actor, offset):
+            actor.mapper.SetResolveCoincidentTopologyToPolygonOffset()
+            actor.mapper.SetRelativeCoincidentTopologyPolygonOffsetParameters(offset, offset)
 
         # helper to add shells from low to peak intensity
         # adding cores last ensures peak visibility in painter's algorithm
@@ -1747,29 +1887,30 @@ def plot_voxelwise(nii_path, threshold='95%', n_levels=20, ax=None, cbar_kwargs=
 
                 if m_plot.n_points == 0: continue
 
+                # higher priority = closer to the camera, so peak cores are always on top
+                local_priority = voxel_group_base - (100.0 * (s_idx + 1))
+
+                # added before its shell, so that only the edge of the outline is left to see
+                if outline_kwargs and val in line_levels:
+                    line = add_outline_to_view(plotter, m_plot, culling=False, **{
+                        **outline_kwargs, 'line_width': outline_kwargs['line_width'] * line_levels[val]})
+                    set_depth_offset(line, local_priority)
+
                 actor = plotter.add_mesh(
                     m_plot, scalars='Data', cmap=cmap, clim=(vmin, vmax),
                     opacity=1.0, show_scalar_bar=False, smooth_shading=True,
                     lighting=False, name=f"voxels_{i}_{s_idx}"
                 )
 
-                # higher priority = closer to the camera, so peak cores are always on top
-                local_priority = voxel_group_base - (100.0 * (s_idx + 1))
-                actor.mapper.SetResolveCoincidentTopologyToPolygonOffset()
-                actor.mapper.SetRelativeCoincidentTopologyPolygonOffsetParameters(local_priority, local_priority)
+                set_depth_offset(actor, local_priority)
 
                 if scalar_bar_mapper is None:
                     scalar_bar_mapper = actor.mapper
 
         def add_brain():
-            if not ctx_meshes: return
-            for h, mesh in ctx_meshes.items():
-                if (cfg['side'] == 'L' and h == 'R') or (cfg['side'] == 'R' and h == 'L'): continue
-                actor = plotter.add_mesh(mesh, color=bmesh_color, opacity=bmesh_alpha,
-                                         smooth_shading=True, show_edges=False,
-                                         name=f"bmesh_{h}_{i}", **shading_params)
-                actor.mapper.SetResolveCoincidentTopologyToPolygonOffset()
-                actor.mapper.SetRelativeCoincidentTopologyPolygonOffsetParameters(0.0, 0.0)
+            for actor in add_context_to_view(plotter, ctx_meshes, cfg['side'], bmesh_alpha, bmesh_color,
+                                             bmesh_style, **shading_params):
+                set_depth_offset(actor, 0.0)
 
         # relative addition order
         if ignore_bmesh:
@@ -1778,6 +1919,11 @@ def plot_voxelwise(nii_path, threshold='95%', n_levels=20, ax=None, cbar_kwargs=
         else:
             add_voxel_data()
             add_brain()
+
+        # the drawn brain is seen over the voxels, so that they look to be inside of it
+        if style == 'sketch':
+            for line in add_context_drawing_to_view(plotter, ctx_meshes, cfg):
+                set_depth_offset(line, -np.abs(voxel_group_base))
 
         set_camera(plotter, cfg, zoom=zoom)
         plotter.hide_axes()

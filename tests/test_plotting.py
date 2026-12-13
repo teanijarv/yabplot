@@ -1,6 +1,7 @@
 import pytest
 import os
 import numpy as np
+import nibabel as nib
 import matplotlib.pyplot as plt
 import yabplot as yab
 import pyvista as pv
@@ -58,6 +59,74 @@ def test_plot_cortical_contours():
 
     with pytest.raises(ValueError, match="mask length"):
         yab.plot_cortical(contours=np.array([True, False]), **kwargs)
+
+def test_plot_cortical_sketch():
+    """Verify that a sketch adds dots to the flat style."""
+    kwargs = dict(atlas='aparc', views=['left_lateral'], display_type='object')
+    flat = yab.plot_cortical(style='flat', **kwargs)
+    sketch = yab.plot_cortical(style='sketch', **kwargs)
+    assert len(sketch.renderers[0].actors) == len(flat.renderers[0].actors) + 1
+    for plotter in (flat, sketch): plotter.close()
+
+@pytest.mark.parametrize("plot, atlas", [(yab.plot_cortical, 'aparc'), (yab.plot_subcortical, 'aseg')])
+def test_outline(plot, atlas):
+    """Verify that only the 2D-looking styles have an outline unless told otherwise."""
+    def count_outlines(**kwargs):
+        plotter = plot(atlas=atlas, views=['left_lateral'], display_type='object', **kwargs)
+        n_outlines = sum(a.prop.culling == 'front' for a in plotter.renderers[0].actors.values())
+        plotter.close()
+        return n_outlines
+    assert count_outlines(style='flat') > 0
+    assert count_outlines(style='default') == 0
+    assert count_outlines(style='flat', outline=False) == 0
+    assert count_outlines(style='default', outline={'color': 'gray'}) > 0
+
+def test_make_outline_mesh():
+    """Verify that the outline is grown by the line width and the mesh itself is left as it was."""
+    sphere = pv.Sphere(radius=30)
+    outline = yab.mesh.make_outline_mesh(sphere, 2.0)
+    assert np.allclose(np.linalg.norm(outline.points, axis=1), 32, atol=0.1)
+    assert np.allclose(np.linalg.norm(sphere.points, axis=1), 30, atol=0.1)
+
+@pytest.mark.parametrize("style, bmesh_style", [('sketch', 'default'), ('toon', 'glass'), ('soft', 'glass')])
+def test_styles_other_plots(synthetic_nifti, style, bmesh_style):
+    """Smoke test: verify that the drawn and shader styles work for the other plot types."""
+    kwargs = dict(style=style, bmesh_style=bmesh_style, views=['left_lateral', 'superior'])
+    n = len(yab.get_atlas_regions('aparc', 'cortical'))
+    matrix = np.random.rand(n, n)
+    yab.plot_subcortical(atlas='aseg', **kwargs)
+    yab.plot_tracts(atlas='xtract_tiny', **kwargs)
+    yab.plot_connectome(matrix=matrix, atlas='aparc', edge_threshold=0.9, **kwargs)
+    yab.plot_voxelwise(synthetic_nifti, threshold=5.0, blur_sigma=0, **kwargs)
+    plt.close('all')
+
+def test_voxelwise_outline_signed(tmp_path):
+    """Verify that both the positive and the negative clusters have an outline."""
+    data = np.zeros((20, 20, 20))
+    data[4:8, 4:8, 4:8], data[12:16, 12:16, 12:16] = 10, -10
+    path = str(tmp_path / "signed.nii.gz")
+    nib.save(nib.Nifti1Image(data, np.eye(4)), path)
+    plotter = yab.plot_voxelwise(path, threshold=5.0, n_levels=1, blur_sigma=0, bmesh=None, style='flat',
+                                 views=['superior'], display_type='object')
+    # one outline and one shell for each
+    assert len(plotter.renderers[0].actors) == 4
+    plotter.close()
+
+@pytest.mark.parametrize("name", yab.scene.SHADERS)
+def test_shaders(name):
+    """Verify that a shaded surface is visible (it vanishes if the shader fails) and not in a single color."""
+    plotter = pv.Plotter(off_screen=True, window_size=(200, 200))
+    yab.scene.add_shader(plotter.add_mesh(pv.Sphere(), color='red', smooth_shading=True), name)
+    img = plotter.screenshot(return_img=True)
+    plotter.close()
+    assert len(np.unique(img.reshape(-1, 3), axis=0)) > 20
+
+def test_find_visible_points():
+    """Verify that only the points on the near side of a surface are visible."""
+    sphere = pv.Sphere(radius=30)
+    points = np.array([[30.0, 0, 0], [-30.0, 0, 0]])
+    visible = yab.mesh.find_visible_points(sphere, points, np.array([1.0, 0, 0]))
+    assert visible.tolist() == [True, False]
 
 def test_plot_subcortical():
     """Smoke test: verify that plot_subcortical renders with standard atlas."""
