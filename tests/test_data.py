@@ -36,6 +36,8 @@ def test_get_atlas_regions_tracts():
     assert len(regions) > 0
 
 def test_get_atlas_regions_invalid():
-    """Verify that invalid categories return an empty list gracefully."""
-    regions = get_atlas_regions('aparc', 'invalid_category')
-    assert regions == []
+    """Invalid categories and atlases raise instead of returning an empty list."""
+    with pytest.raises(ValueError):
+        get_atlas_regions('aparc', 'invalid_category')
+    with pytest.raises(ValueError):
+        get_atlas_regions('not_an_atlas', 'cortical')

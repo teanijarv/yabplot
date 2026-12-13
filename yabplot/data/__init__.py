@@ -23,6 +23,7 @@ GOODBOY = pooch.create(
     path=CACHE_DIR,
     base_url="",
     registry=None,
+    retry_if_failed=3,  # retry downloads that time out, waiting longer each time
 )
 GOODBOY.load_registry(REGISTRY_FILE)
 
@@ -139,49 +140,24 @@ def get_atlas_regions(atlas, category, custom_atlas_path=None):
         - If input data is a DICT, keys must match these names.
     """
     
-    # resolve the directory path
-    try:
-        atlas_dir = _resolve_resource_path(atlas, category, custom_path=custom_atlas_path)
-    except Exception as e:
-        print(f"Error resolving atlas: {e}")
-        return []
+    if category not in ('cortical', 'subcortical', 'tracts'):
+        raise ValueError("Category must be 'cortical', 'subcortical', or 'tracts'")
 
-    # --- case 1: cortical ---
+    # errors (e.g. a failed download) are raised, so they are not mistaken for an empty atlas
+    atlas_dir = _resolve_resource_path(atlas, category, custom_path=custom_atlas_path)
+
     if category == 'cortical':
         check_name = None if custom_atlas_path else atlas
-        try:
-            _, lut_path = _find_cortical_files(atlas_dir, strict_name=check_name)
-            
-            # use parse_lut to get the IDs and the full names list
-            ids, _, names_list, _ = parse_lut(lut_path)
-            
-            # return only the names corresponding to the explicit IDs in the file.
-            return [names_list[i] for i in ids]
-            
-        except Exception as e:
-            print(f"Error parsing cortical atlas: {e}")
-            return []
+        _, lut_path = _find_cortical_files(atlas_dir, strict_name=check_name)
+        # return only the names corresponding to the explicit IDs in the file
+        ids, _, names_list, _ = parse_lut(lut_path)
+        return [names_list[i] for i in ids]
 
-    # --- case 2: subcortical ---
-    elif category == 'subcortical':
-        try:
-            file_map = _find_subcortical_files(atlas_dir)
-            return _get_ordered_names(atlas_dir, file_map)
-        except Exception as e:
-            print(f"Error listing subcortical regions: {e}")
-            return []
-
-    # --- case 3: tracts ---
-    elif category == 'tracts':
-        try:
-            file_map = _find_tract_files(atlas_dir)
-            return _get_ordered_names(atlas_dir, file_map)
-        except Exception as e:
-            print(f"Error listing tracts: {e}")
-            return []
-
+    if category == 'subcortical':
+        file_map = _find_subcortical_files(atlas_dir)
     else:
-        raise ValueError("Category must be 'cortical', 'subcortical', or 'tracts'")
+        file_map = _find_tract_files(atlas_dir)
+    return _get_ordered_names(atlas_dir, file_map)
 
 
 def _fetch_and_unpack(resource_key):
@@ -220,7 +196,10 @@ def _fetch_and_unpack(resource_key):
             processor=pooch.Unzip(extract_dir=extract_dir_name)
         )
     except Exception as e:
-        raise RuntimeError(f"Failed to fetch '{resource_key}': {e}")
+        raise RuntimeError(
+            f"Failed to download '{resource_key}': {e}\n"
+            "Check your internet connection and try again."
+        ) from e
     
     # stamp the new folder with the updated hash
     with open(hash_file, 'w') as f:
