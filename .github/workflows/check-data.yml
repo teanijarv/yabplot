@@ -1,0 +1,51 @@
+name: check-data
+# Checks that every file in yabplot/data/registry.txt can still be downloaded.
+# Weekly: a 1-byte request per file. On a registry change or a manual run: full
+# downloads, compared against the registry hashes.
+on:
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'yabplot/data/registry.txt'
+  push:
+    branches:
+      - main
+    paths:
+      - 'yabplot/data/registry.txt'
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check registry files
+        env:
+          FULL: ${{ github.event_name != 'schedule' }}
+        run: |
+          failed=0
+          while read -r name hash url; do
+            [ -z "$name" ] && continue
+            if [ "$FULL" = "true" ]; then
+              if ! curl -sSfL --retry 3 -o file.zip "$url"; then
+                echo "::error::$name: download failed ($url)"; failed=1; continue
+              fi
+              got="sha256:$(sha256sum file.zip | cut -d' ' -f1)"
+              if [ "$got" != "$hash" ]; then
+                echo "::error::$name: hash $got does not match registry $hash"; failed=1
+              else
+                echo "ok $name"
+              fi
+            else
+              code=$(curl -sSL --retry 3 -r 0-0 -o /dev/null -w '%{http_code}' "$url" || true)
+              if [ "$code" != "206" ] && [ "$code" != "200" ]; then
+                echo "::error::$name: HTTP $code ($url)"; failed=1
+              else
+                echo "ok $name"
+              fi
+            fi
+          done < yabplot/data/registry.txt
+          exit $failed
