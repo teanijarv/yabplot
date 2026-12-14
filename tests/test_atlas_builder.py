@@ -98,6 +98,21 @@ def test_build_subcortical_atlas_smoothing_keeps_volume(tmp_path):
     assert abs(mesh.volume) / n_voxels > 0.85
 
 
+def test_build_subcortical_atlas_joins_diagonal_voxels(tmp_path):
+    """Blocks that touch only at an edge are one region, not separate dots."""
+    data = np.zeros((20, 20, 20))
+    data[4:8, 4:8, 4:10] = 10
+    data[8:12, 8:12, 4:10] = 10  # meets the first block only along an edge
+    nii_path = str(tmp_path / "diagonal.nii.gz")
+    nib.save(nib.Nifti1Image(data, np.eye(4)), nii_path)
+    out_dir = str(tmp_path / "out")
+
+    build_subcortical_atlas(nii_path, {10: "region"}, out_dir)
+
+    mesh = pv.read(os.path.join(out_dir, "region.vtk"))
+    assert mesh.connectivity().point_data["RegionId"].max() == 0
+
+
 def test_build_subcortical_atlas_missing_region_skips(tmp_path):
     """Verify that a label absent from the volume produces no VTK file."""
     nii_path = _make_atlas_nifti(tmp_path, label_id=10, label_value=10.0)

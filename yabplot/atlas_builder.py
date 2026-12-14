@@ -5,7 +5,8 @@ import nibabel as nib
 import scipy.sparse as sp
 import pyvista as pv
 from skimage import measure
-from .utils import smooth_keep_volume
+from scipy import ndimage
+from .utils import restore_volume
 from .wrappers import run_wb_import, run_wb_projection
 from .data import get_surface_paths
 from .plotting import plot_cortical, plot_subcortical
@@ -243,14 +244,64 @@ def qc_custom_cortical_atlas(atlas_dir, atlasname='atlas'):
 
 ### SUBCORTICAL
 
+def _region_mesh(mask, affine, blur=1.0, smooth_i=30, smooth_f=0.5):
+    """
+    surface mesh of one region of a label volume, with the region's volume.
+
+    the mask is blurred and the surface is drawn at the level that keeps the
+    region's voxel volume, so the mesh is smooth without shrinking. this also
+    joins voxels that touch only at an edge or a corner, which marching cubes on
+    the plain mask would split into separate dots. laplacian smoothing then
+    removes the facets left by marching cubes, and the volume is restored.
+    """
+    pad = 2 + int(np.ceil(4 * blur))
+    idx = np.argwhere(mask)
+    start = idx.min(0)
+    sub = mask[tuple(slice(a, b + 1) for a, b in zip(start, idx.max(0)))]
+    field = np.pad(sub.astype(float), pad)
+    volume = mask.sum() * abs(np.linalg.det(affine[:3, :3]))
+
+    def surface(level):
+        # 'lorensen' gives closed meshes, the default 'lewiner' can leave pinholes
+        verts, faces, _, _ = measure.marching_cubes(field, level=level, method='lorensen')
+        verts_mni = nib.affines.apply_affine(affine, verts + start - pad)
+        return pv.PolyData(verts_mni, np.column_stack((np.full(len(faces), 3), faces)).flatten())
+
+    if blur > 0:
+        field = ndimage.gaussian_filter(field, blur)
+        # find the level whose surface has the region's volume (lower level, larger surface)
+        low, high = 1e-3, field.max() * 0.999
+        for _ in range(12):
+            level = (low + high) / 2
+            if abs(surface(level).volume) > volume:
+                low = level
+            else:
+                high = level
+        mesh = surface((low + high) / 2)
+    else:
+        mesh = surface(0.5)
+
+    # very thin regions collapse when smoothed: smooth them less
+    n_iter = smooth_i
+    while n_iter >= 1:
+        smoothed = mesh.smooth(n_iter=n_iter, relaxation_factor=smooth_f)
+        if abs(smoothed.volume) > 0.5 * volume:
+            mesh = smoothed
+            break
+        n_iter //= 2
+    return restore_volume(mesh, volume)
+
+
 def build_subcortical_atlas(nii_path, labels_dict, out_dir, include_list=None, exclude_list=None,
-                            smooth_i=15, smooth_f=0.6):
+                            smooth_i=30, smooth_f=0.5, blur=1.0):
     """
     extracts 3D subcortical meshes from a volumetric nifti atlas.
 
-    uses the marching cubes algorithm to generate 3D surface meshes for specific 
-    regions, applies laplacian smoothing to remove voxel artifacts, and saves them as .vtk files.
-    the smoothing keeps the volume of each region, so small regions do not shrink.
+    each region's mask is blurred and turned into a surface mesh with the marching
+    cubes algorithm, at the level that keeps the region's volume. laplacian
+    smoothing then removes the remaining facets, and the meshes are saved as .vtk
+    files. regions keep their volume, so small regions do not shrink, and voxels
+    that touch only diagonally are not split into separate pieces.
 
     parameters
     ----------
@@ -265,9 +316,13 @@ def build_subcortical_atlas(nii_path, labels_dict, out_dir, include_list=None, e
     exclude_list : list of str, optional
         keywords of regions to strictly exclude. all other regions are kept.
     smooth_i : int, optional
-        number of iterations for laplacian mesh smoothing. default is 15.
+        number of iterations for laplacian mesh smoothing. default is 30.
+        thin regions that would collapse get fewer.
     smooth_f : float, optional
-        relaxation factor for laplacian mesh smoothing (0.0 to 1.0). default is 0.6.
+        relaxation factor for laplacian mesh smoothing (0.0 to 1.0). default is 0.5.
+    blur : float, optional
+        width (sigma, in voxels) of the gaussian blur applied to each region's mask
+        before meshing. default is 1.0; 0 meshes the voxels as they are.
 
     raises
     ------
@@ -309,22 +364,8 @@ def build_subcortical_atlas(nii_path, labels_dict, out_dir, include_list=None, e
             continue
 
         print(f"extracting: {name} (id {rid})...")
-        
-        # run marching cubes to get raw vertices and faces
-        # 'lorensen' gives closed meshes, the default 'lewiner' can leave pinholes
-        verts, faces, normals, values = measure.marching_cubes(mask, level=0.5, method='lorensen')
 
-        # apply the nifti affine matrix cleanly using nibabel
-        verts_mni = nib.affines.apply_affine(affine, verts)
-
-        # format faces for pyvista: [n_points, p1, p2, p3, n_points, p1, p2, p3...]
-        faces_pv = np.column_stack((np.full(len(faces), 3), faces)).flatten()
-        
-        # create the 3d pyvista mesh
-        mesh = pv.PolyData(verts_mni, faces_pv)
-        
-        # apply laplacian smoothing to melt away the blocky voxel edges, keeping the volume
-        mesh = smooth_keep_volume(mesh, smooth_i, smooth_f)
+        mesh = _region_mesh(mask, affine, blur, smooth_i, smooth_f)
         mesh.compute_normals(inplace=True)
 
         # we remove super small structures which would not be visible

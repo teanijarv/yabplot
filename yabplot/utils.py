@@ -17,19 +17,32 @@ def smooth_keep_volume(mesh, n_iter, relaxation_factor):
     Laplacian smoothing that keeps the volume of a closed mesh.
 
     Plain Laplacian smoothing pulls a closed surface toward its centre, so small
-    regions shrink and gaps open between neighbours. After each step the surface
+    regions shrink and gaps open between neighbours. After smoothing, the surface
     is pushed out along its normals by the distance that brings back the starting
-    volume. Open meshes are smoothed without this correction.
+    volume. Pushing once at the end keeps the surface smooth: pushing after every
+    step brings the voxel steps back as bumps. Open meshes are smoothed without
+    this correction.
     """
     volume = abs(mesh.volume)
+    mesh = mesh.smooth(n_iter=n_iter, relaxation_factor=relaxation_factor)
     if mesh.n_open_edges > 0 or volume == 0:
-        return mesh.smooth(n_iter=n_iter, relaxation_factor=relaxation_factor)
-    for _ in range(n_iter):
-        mesh = mesh.smooth(n_iter=1, relaxation_factor=relaxation_factor)
+        return mesh
+    return restore_volume(mesh, volume)
+
+def restore_volume(mesh, volume, steps=3):
+    """
+    Push a closed mesh out (or in) along its normals until it has the given volume.
+
+    Only small corrections are made: a mesh that has lost or gained more than
+    half its volume is left as it is, because pushing it that far would fold it.
+    """
+    for _ in range(steps):
+        current = abs(mesh.volume)
+        if not 0.5 < current / volume < 2:
+            break
         mesh = mesh.compute_normals(cell_normals=False, auto_orient_normals=True,
                                     split_vertices=False)
-        offset = (volume - abs(mesh.volume)) / mesh.area
-        mesh.points = mesh.points + offset * mesh.point_data['Normals']
+        mesh.points = mesh.points + (volume - current) / mesh.area * mesh.point_data['Normals']
     return mesh
 
 def load_gii2pv(gii_path, smooth_i=0, smooth_f=0.1):
