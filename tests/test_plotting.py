@@ -376,3 +376,15 @@ def test_plot_regions_separately_displays_without_export(tmp_path, monkeypatch):
     assert all(isinstance(a, matplotlib.axes.Axes) for a in result)
     assert list(tmp_path.glob("*.png")) == [], "no files should be written without export_path"
     plt.close('all')
+
+def test_mesh_cache_separates_custom_atlases(tmp_path):
+    """Two custom atlases with the same region names must not share cached meshes."""
+    from yabplot.plotting import _retrieve_static_mesh
+    paths = []
+    for i, mesh in enumerate([pv.Sphere(), pv.Cube()]):
+        os.makedirs(tmp_path / f"a{i}")
+        paths.append(str(tmp_path / f"a{i}" / "region.vtk"))
+        mesh.save(paths[-1])
+    a = _retrieve_static_mesh('subcortical', paths[0])
+    b = _retrieve_static_mesh('subcortical', paths[1])
+    assert a.n_points != b.n_points

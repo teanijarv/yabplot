@@ -671,9 +671,8 @@ def plot_subcortical(data=None, atlas=None, custom_atlas_path=None, ax=None, cba
 
     # load meshes from cache or disk
     meshes = {}
-    cache_key = 'custom' if custom_atlas_path else atlas
     for name, fpath in file_map.items():
-        mesh = _retrieve_static_mesh('subcortical', cache_key, name, fpath, **custom_atlas_proc)
+        mesh = _retrieve_static_mesh('subcortical', fpath, **custom_atlas_proc)
         if mesh:
             meshes[name] = mesh
 
@@ -898,10 +897,11 @@ def _get_side_tokens(name):
     is_right = any(x in tokens for x in ['right', 'r', 'rh'])
     return is_left, is_right
 
-def _retrieve_static_mesh(category, atlas_key, name, fpath, **kwargs):
+def _retrieve_static_mesh(category, fpath, **kwargs):
     """retrieves a mesh from lru cache or loads from disk."""
     global _STATIC_CACHE
-    cache_id = f"{category}_{atlas_key}_{name}"
+    # keyed by file path and smoothing, so two atlases with the same region names don't mix
+    cache_id = (category, os.path.abspath(fpath), tuple(sorted(kwargs.items())))
 
     # check ram cache and move to end (mru)
     if cache_id in _STATIC_CACHE:
@@ -933,7 +933,7 @@ def _retrieve_static_mesh(category, atlas_key, name, fpath, **kwargs):
         return mesh
 
     except Exception as e:
-        print(f"failed to load {category} mesh {name}: {e}")
+        print(f"failed to load {category} mesh {fpath}: {e}")
         return None
 
 def plot_tracts(data=None, atlas=None, custom_atlas_path=None, ax=None, cbar_kwargs=None, views=None, layout=None,
@@ -1083,7 +1083,6 @@ def plot_tracts(data=None, atlas=None, custom_atlas_path=None, ax=None, cbar_kwa
     side_info = {n: _get_side_tokens(n) for n in tract_names}
 
     # plotting
-    cache_key = 'custom' if custom_atlas_path else atlas
     for i, (view_name, cfg) in enumerate(sel_views.items()):
         plotter.subplot(i // ncols, i % ncols)
 
@@ -1123,7 +1122,7 @@ def plot_tracts(data=None, atlas=None, custom_atlas_path=None, ax=None, cbar_kwa
             # load mesh from lru cache
             fpath = file_map.get(name)
             if not fpath: continue
-            base_mesh = _retrieve_static_mesh('tracts', cache_key, name, fpath)
+            base_mesh = _retrieve_static_mesh('tracts', fpath)
             if base_mesh is None: continue
 
             pv_mesh = base_mesh.copy(deep=False)
