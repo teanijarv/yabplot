@@ -1209,11 +1209,12 @@ def _extract_centroids(category, atlas, custom_atlas_path, bmesh_type):
     if category == 'subcortical':
         atlas_dir = _resolve_resource_path(atlas, 'subcortical', custom_path=custom_atlas_path)
         file_map = _find_subcortical_files(atlas_dir)
-        region_names = sorted(list(file_map.keys()))
+        # same order as get_atlas_regions and plot_subcortical, so matrix rows land on the right nodes
+        region_names = get_atlas_regions(atlas, 'subcortical', custom_atlas_path)
 
-        # generate fallback distinct colors for subcortical regions
+        # generate fallback distinct colors for subcortical regions (keyed by sorted name, so they stay stable)
         gen_colors = generate_distinct_colors(len(region_names), seed=42)
-        atlas_colors = {n: c for n, c in zip(region_names, gen_colors)}
+        atlas_colors = {n: c for n, c in zip(sorted(region_names), gen_colors)}
 
         # calculate center of mass for each 3d volumetric mesh
         for name, fpath in file_map.items():
@@ -1244,8 +1245,9 @@ def _extract_centroids(category, atlas, custom_atlas_path, bmesh_type):
         rh_v, _ = load_gii(rh_path)
         all_verts = np.vstack((lh_v, rh_v))
 
-        # compute the mean coordinate (centroid) of all vertices belonging to each region
-        for rid, rname in true_lut.items():
+        # compute the mean coordinate (centroid) of all vertices belonging to each region,
+        # in ID order like get_atlas_regions, so matrix rows land on the right nodes
+        for rid, rname in sorted(true_lut.items()):
             if rname.lower() == 'unknown': continue
 
             mask = (labels == rid)

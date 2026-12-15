@@ -1,6 +1,7 @@
 import pytest
 import os
 import numpy as np
+import pandas as pd
 import nibabel as nib
 import matplotlib.pyplot as plt
 import yabplot as yab
@@ -195,6 +196,14 @@ def test_plot_connectome():
     n = len(regions)
     matrix = np.random.rand(n, n)
     yab.plot_connectome(matrix=matrix, atlas='aparc', edge_threshold=0.5, display_type='matplotlib')
+
+def test_connectome_subcortical_order():
+    """Verify that an array in get_atlas_regions order plots the same as the labelled DataFrame."""
+    regions = yab.get_atlas_regions('aseg', 'subcortical')
+    matrix = np.random.default_rng(0).random((len(regions), len(regions)))
+    images = [yab.plot_connectome(matrix=m, atlas='aseg', views=['superior'], display_type='object').screenshot()
+              for m in (matrix, pd.DataFrame(matrix, index=regions, columns=regions))]
+    assert np.array_equal(*images)
 
 
 def test_matplotlib_ax_compatibility():
