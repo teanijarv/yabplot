@@ -1,0 +1,25 @@
+[project]
+name = "yabplot-web"
+version = "0.1.0"
+description = "local web app for yabplot"
+requires-python = ">=3.10"
+dependencies = [
+    "fastapi>=0.115",
+    # 3.11 takes twice as long to draw the large images of yabplot
+    "matplotlib>=3.10.7,<3.11",
+    "python-multipart>=0.0.18",
+    "uvicorn>=0.32",
+    "yabplot",
+]
+
+[dependency-groups]
+dev = [
+    "httpx>=0.27",
+    "pytest>=9.0.3",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+yabplot = { path = "..", editable = true }

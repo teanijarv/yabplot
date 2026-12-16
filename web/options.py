@@ -1,0 +1,406 @@
+"""
+The controls of each plot, and the python code that draws the figure.
+
+Only the kind of each control is described here. Names and defaults are the ones of the yabplot functions.
+"""
+
+import inspect
+import math
+import re
+
+import cmocean  # noqa: F401 (registers its colormaps)
+import matplotlib as mpl
+import yabplot as yab
+from matplotlib.colors import to_hex
+from yabplot.scene import get_view_configs
+
+PLOTS = {
+    'cortical': yab.plot_cortical,
+    'subcortical': yab.plot_subcortical,
+    'tracts': yab.plot_tracts,
+    'connectome': yab.plot_connectome,
+    'vertexwise': yab.plot_vertexwise,
+    'voxelwise': yab.plot_voxelwise,
+}
+CATEGORIES = {'cortical': ['cortical'], 'subcortical': ['subcortical'], 'tracts': ['tracts'],
+              'connectome': ['cortical', 'subcortical']}
+DEFAULT_ATLAS = {'cortical': 'aparc', 'subcortical': 'aseg', 'tracts': 'xtract_tiny', 'connectome': 'aparc'}
+
+VIEWS = list(get_view_configs(None))
+STYLES = ['default', 'matte', 'glossy', 'sculpted', 'soft', 'flat', 'toon', 'sketch']
+BMESHES = yab.get_available_resources('bmesh')
+# a volume can only be sampled where the cortex really is, so not on the inflated meshes
+ANATOMICAL = [b for b in BMESHES if 'inflated' not in b]
+INTERPOLATIONS = ['linear', 'nearest']
+
+CMAP_GROUPS = {
+    'sequential': ['viridis', 'plasma', 'inferno', 'magma', 'cividis', 'Greys', 'Purples', 'Blues', 'Greens',
+                   'Oranges', 'Reds', 'YlOrBr', 'YlOrRd', 'OrRd', 'PuRd', 'RdPu', 'BuPu', 'GnBu', 'PuBu', 'YlGnBu',
+                   'PuBuGn', 'BuGn', 'YlGn', 'binary', 'gray', 'bone', 'pink', 'hot', 'afmhot', 'copper'],
+    'diverging': ['coolwarm', 'RdBu', 'RdYlBu', 'RdYlGn', 'PiYG', 'PRGn', 'BrBG', 'PuOr', 'RdGy', 'Spectral',
+                  'bwr', 'seismic', 'berlin', 'managua', 'vanimo'],
+    'other': ['turbo', 'twilight', 'hsv', 'jet'],
+    'cmocean': ['thermal', 'haline', 'solar', 'ice', 'deep', 'dense', 'algae', 'matter', 'turbid', 'speed',
+                'amp', 'tempo', 'rain', 'balance', 'delta', 'curl', 'diff', 'tarn', 'phase', 'topo', 'oxy'],
+}
+CMAP_GROUPS = {g: [n for n in names if g == 'cmocean' or n in mpl.colormaps] for g, names in CMAP_GROUPS.items()}
+CMAPS = {n for names in CMAP_GROUPS.values() for n in names}
+
+
+def control(param, kind, label, **extra):
+    return {'param': param, 'kind': kind, 'label': label, **extra}
+
+
+def _camera():
+    return [control('views', 'views', 'views'),
+            control('layout', 'pair', 'layout', names=['rows', 'columns'], integer=True, min=1, max=8, more=True),
+            control('figsize', 'pair', 'figure size, inches', names=['width', 'height'], min=1, max=40, more=True),
+            control('zoom', 'number', 'zoom', min=0.1, max=10, step=0.1, more=True)]
+
+
+def _look():
+    return [control('style', 'choice', 'style', choices=STYLES),
+            control('outline', 'choice', 'outline', choices=[None, True, False], more=True,
+                    names=['set by style', 'on', 'off'])]
+
+
+def _brain(param='bmesh', none=True):
+    return [control(param, 'choice', 'background brain', choices=BMESHES + ([None] if none else []),
+                    names=BMESHES + ['none']),
+            control('bmesh_alpha', 'number', 'brain opacity', min=0, max=1, step=0.05, more=True),
+            control('bmesh_color', 'color', 'brain color', more=True),
+            control('bmesh_style', 'choice', 'brain style', choices=['default', 'glass'], more=True)]
+
+
+# 'when' limits a control to figures with or without data
+CONTROLS = {
+    'cortical': [
+        control('cmap', 'cmap', 'colormap', when='data'),
+        control('vminmax', 'limits', 'color limits', when='data'),
+        *_camera(), *_look(),
+        control('bmesh', 'choice', 'brain surface', choices=BMESHES),
+        control('contours', 'contours', 'region borders'),
+        control('nan_color', 'color', 'color of no data', more=True),
+        control('proc_vertices', 'choice', 'region edges', choices=['sharp', 'blur', None],
+                names=['sharp', 'blur', 'as is'], more=True, when='data'),
+    ],
+    'subcortical': [
+        control('cmap', 'cmap', 'colormap'),
+        control('vminmax', 'limits', 'color limits', when='data'),
+        *_camera(), *_look(), *_brain(),
+        control('nan_color', 'color', 'color of no data', more=True, when='data'),
+        control('nan_alpha', 'number', 'opacity of no data', min=0, max=1, step=0.05, more=True, when='data'),
+        control('shared_hemisphere_colors', 'bool', 'same colors left and right', when='nodata'),
+        control('atlas_color_seed', 'number', 'color seed', integer=True, min=0, max=9999, step=1, more=True,
+                when='nodata'),
+    ],
+    'tracts': [
+        control('cmap', 'cmap', 'colormap', when='data'),
+        control('vminmax', 'limits', 'color limits', when='data'),
+        control('orientation_coloring', 'bool', 'color by direction', when='nodata'),
+        *_camera(), *_look(), *_brain(),
+        control('alpha', 'number', 'tract opacity', min=0, max=1, step=0.05, more=True),
+        control('tract_kwargs', 'line_width', 'streamline width', min=0.1, max=20, step=0.1, more=True),
+        control('nan_color', 'color', 'color of no data', more=True, when='data'),
+        control('nan_alpha', 'number', 'opacity of no data', min=0, max=1, step=0.05, more=True, when='data'),
+    ],
+    'connectome': [
+        control('edge_threshold', 'threshold', 'edge threshold', when='data'),
+        control('edge_cmap', 'cmap', 'edge colormap', when='data'),
+        control('edge_vminmax', 'limits', 'edge color limits', when='data'),
+        control('directed', 'bool', 'directed', when='data'),
+        *_camera(), *_look(), *_brain('bmesh_type', none=False),
+        control('edge_color', 'color', 'one color for all edges', optional=True, more=True, when='data'),
+        control('edge_alpha', 'number', 'edge opacity', min=0, max=1, step=0.05, more=True, when='data'),
+        control('edge_thickness', 'word_or_number', 'edge thickness', word='weight', min=0, max=20, more=True,
+                when='data'),
+        control('edge_scaling', 'number', 'edge scaling', min=0, max=20, step=0.1, more=True, when='data'),
+        control('edge_curve', 'number', 'edge curve', min=-2, max=2, step=0.05, more=True, when='data'),
+        control('node_color', 'node_color', 'node color', more=True, when='data'),
+        control('node_size', 'word_or_number', 'node size', word='strength', min=0, max=20, more=True, when='data'),
+        control('node_cmap', 'cmap', 'node colormap', more=True, when='data'),
+        control('node_vminmax', 'limits', 'node color limits', more=True, when='data'),
+    ],
+    'vertexwise': [
+        control('cmap', 'cmap', 'colormap'),
+        control('vminmax', 'limits', 'color limits'),
+        control('lut', 'choice', 'values are', choices=[None, 'auto'], names=['continuous', 'labels']),
+        *_camera(), *_look(),
+        control('nan_color', 'color', 'color of no data', more=True),
+    ],
+    'voxelwise': [
+        control('threshold', 'threshold', 'threshold'),
+        control('cmap', 'cmap', 'colormap'),
+        control('vminmax', 'limits', 'color limits'),
+        *_camera(), *_look(), *_brain(),
+        control('ignore_bmesh', 'bool', 'draw data over the brain'),
+        control('n_levels', 'number', 'number of surfaces', integer=True, min=1, max=100, step=1, more=True),
+        control('blur_sigma', 'number', 'blur, voxels', min=0, max=10, step=0.1, more=True),
+        control('smooth_i', 'number', 'smoothing steps', integer=True, min=0, max=500, step=1, more=True),
+        control('smooth_f', 'number', 'smoothing strength', min=0, max=1, step=0.05, more=True),
+    ],
+}
+
+# settings of the steps before the plot
+SOURCE_CONTROLS = {
+    'surface': [
+        control('surface', 'choice', 'brain surface', choices=BMESHES, default='midthickness', arg='name'),
+        control('sample_at', 'choice', 'sample the volume at', choices=ANATOMICAL, function='project_vol2surf', arg='bmesh'),
+        control('interpolation', 'choice', 'interpolation', choices=INTERPOLATIONS, function='project_vol2surf'),
+        control('mask_medial_wall', 'bool', 'leave out the medial wall', function='project_vol2surf', more=True),
+    ],
+    'tracts': [
+        control('interpolation', 'choice', 'interpolation', choices=INTERPOLATIONS, function='project_vol2tract_atlas'),
+    ],
+}
+
+
+def default_of(function, param):
+    return inspect.signature(function).parameters[param].default
+
+
+def _for_form(ctl, value):
+    """A default value as the form shows it."""
+    kind = ctl['kind']
+    if kind == 'color': return None if value is None else to_hex(value)
+    if kind == 'line_width': return value['line_width']
+    if kind in ('limits', 'pair'): return list(value) if value else [None, None]
+    if kind == 'views': return VIEWS
+    if kind == 'contours': return {'on': value, 'color': '#000000', 'line_width': 1.0, 'include_nan': True}
+    return value
+
+
+def source_kind(plot, info):
+    """Which of SOURCE_CONTROLS a file needs for a plot."""
+    if not info: return None
+    if plot == 'vertexwise' and (info['kind'] == 'nifti' or info.get('builtin_mesh')): return 'surface'
+    if plot == 'tracts' and info['kind'] == 'nifti': return 'tracts'
+    return None
+
+
+def _source_default(ctl):
+    return ctl['default'] if 'default' in ctl else default_of(getattr(yab, ctl['function']), ctl.get('arg', ctl['param']))
+
+
+def describe():
+    """Everything the page needs to draw the forms."""
+    plots = {p: {'function': f.__name__,
+                 'controls': [{**c, 'default': _for_form(c, default_of(f, c['param']))} for c in CONTROLS[p]]}
+             for p, f in PLOTS.items()}
+    sources = {k: [{**c, 'default': _source_default(c)} for c in ctls] for k, ctls in SOURCE_CONTROLS.items()}
+    stops = {}
+    for group, names in CMAP_GROUPS.items():
+        for n in names:
+            cmap = mpl.colormaps[f'cmo.{n}' if group == 'cmocean' else n]
+            stops[n] = [to_hex(cmap(i / 11)) for i in range(12)]
+    return {'plots': plots, 'sources': sources, 'views': VIEWS, 'cmaps': CMAP_GROUPS, 'cmap_colors': stops}
+
+
+### CHECKING THE SETTINGS ###
+
+def _number(ctl, value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise ValueError(f"{ctl['label']}: enter a number.")
+    lo, hi = ctl.get('min', -math.inf), ctl.get('max', math.inf)
+    if not lo <= value <= hi: raise ValueError(f"{ctl['label']}: enter a number from {lo} to {hi}.")
+    if ctl.get('integer'):
+        if value != int(value): raise ValueError(f"{ctl['label']}: enter a whole number.")
+        return int(value)
+    return value
+
+
+def _color(ctl, value):
+    if not (isinstance(value, str) and re.fullmatch(r'#[0-9a-fA-F]{6}', value)):
+        raise ValueError(f"{ctl['label']}: not a color.")
+    return value.lower()
+
+
+def check(ctl, value, default):
+    """Turns the value of a form field into the argument for yabplot, or raises a readable error."""
+    kind, label = ctl['kind'], ctl['label']
+    if kind == 'choice':
+        # compared with the type, as 1 == True
+        if not any(value == c and type(value) is type(c) for c in ctl['choices']):
+            raise ValueError(f"{label}: choose one of {ctl['choices']}.")
+        return value
+    if kind == 'bool':
+        if not isinstance(value, bool): raise ValueError(f'{label}: must be on or off.')
+        return value
+    if kind == 'number': return _number(ctl, value)
+    if kind == 'color':
+        if value is None and ctl.get('optional'): return None
+        value = _color(ctl, value)
+        return default if default is not None and value == to_hex(default) else value
+    if kind == 'cmap':
+        if value is None and default is None: return None
+        name = value[:-2] if isinstance(value, str) and value.endswith('_r') else value
+        if name not in CMAPS: raise ValueError(f'{label}: there is no colormap {value!r}.')
+        return value
+    if kind == 'limits':
+        lo, hi = (None if v is None else _number({'label': label}, v) for v in value)
+        if lo is not None and hi is not None and lo >= hi:
+            raise ValueError(f'{label}: the lower limit must be below the upper one.')
+        return [lo, hi]
+    if kind == 'pair':
+        if all(v is None for v in value): return None
+        if any(v is None for v in value):
+            raise ValueError(f"{label}: fill in both {ctl['names'][0]} and {ctl['names'][1]}, or neither.")
+        a, b = (_number(ctl, v) for v in value)
+        return (a, b)
+    if kind == 'views':
+        views = [v for v in VIEWS if v in value]
+        if not views: raise ValueError('views: choose at least one.')
+        return None if views == VIEWS else views
+    if kind == 'threshold':
+        if isinstance(value, str) and (m := re.fullmatch(r'(\d+(\.\d+)?)%', value.strip())) and float(m[1]) <= 100:
+            return value.strip()
+        try: return _number({'label': label}, float(value))
+        except (TypeError, ValueError):
+            raise ValueError(f"{label}: enter a number, or a percentage such as '95%'.") from None
+    if kind == 'word_or_number':
+        return value if value == ctl['word'] else _number(ctl, value)
+    if kind == 'node_color':
+        return value if value in ('strength', 'atlas') else _color(ctl, value)
+    if kind == 'line_width':
+        return {**default, 'line_width': _number(ctl, value)}
+    if kind == 'contours':
+        if not value['on']: return False
+        style = {'color': _color(ctl, value['color']), 'include_nan': bool(value['include_nan']),
+                 'line_width': _number({'label': 'border width', 'min': 0.1, 'max': 10}, value['line_width'])}
+        base = _for_form(ctl, False)
+        return {k: v for k, v in style.items() if v != base[k]} or True
+    raise ValueError(f'unknown kind of control: {kind}')
+
+
+def arguments(plot, options, has_data):
+    """The arguments that differ from the defaults of the plot function."""
+    args = {}
+    for ctl in CONTROLS[plot]:
+        param = ctl['param']
+        if param not in options or ctl.get('when') == ('nodata' if has_data else 'data'): continue
+        default = default_of(PLOTS[plot], param)
+        value = check(ctl, options[param], default)
+        if value != default or type(value) is not type(default): args[param] = value
+        # limits are the same as a list or tuple, and 1 is the same as 1.0
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and value == default: args.pop(param, None)
+
+    if plot == 'subcortical' and not has_data and args.get('cmap') and args['cmap'].removesuffix('_r') not in mpl.colormaps:
+        raise ValueError('colormap: the cmocean colormaps can only be used with data here.')
+    if 'lut' in args:
+        args.pop('cmap', None)
+        args.pop('vminmax', None)
+    n_views = len(args.get('views') or VIEWS)
+    if args.get('layout') and math.prod(args['layout']) < n_views:
+        rows, cols = args['layout']
+        raise ValueError(f'layout: {rows} x {cols} has room for {rows * cols} views, but {n_views} are selected.')
+    return args
+
+
+def source_arguments(kind, source):
+    values = {}
+    for ctl in SOURCE_CONTROLS.get(kind, []):
+        default = _source_default(ctl)
+        values[ctl['param']] = check(ctl, source.get(ctl['param'], default), default)
+    return values
+
+
+### THE PYTHON CODE ###
+
+def _call(name, args, kwargs, width=100):
+    """A function call, on one line if it fits."""
+    parts = list(args) + [f'{k}={v}' for k, v in kwargs.items()]
+    line = f"{name}({', '.join(parts)})"
+    if len(line) <= width: return line
+    return f'{name}(\n' + ''.join(f'    {p},\n' for p in parts) + ')'
+
+
+def _table_code(info, how, column):
+    """Code that reads a table and turns it into `data`."""
+    lines = [f"table = pd.read_csv({_csv_args(info)})"]
+    if how == 'wide':
+        return lines + [f"data = table.select_dtypes('number').iloc[{column}].to_dict()"]
+    col = lambda i: f'table[{info["columns"][i]!r}]'
+    if how == 'name':
+        return lines + [f"data = dict(zip({col(info['name_column'])}, {col(column)}))"]
+    return lines + [f'data = {col(column)}.to_numpy()']
+
+
+def _csv_args(info):
+    args = [repr(info['files'][0])]
+    return ', '.join(args + [f'{k}={v!r}' for k, v in info['read'].items()])
+
+
+def python_code(plot, atlas, info, match, options, source=None, column=None, view3d=False):
+    """The script that draws the figure. With view3d it leaves a pyvista plotter in `plotter` instead."""
+    source = source or {}
+    kwargs, imports, lines, args = {}, set(), [], []
+    values = source_arguments(source_kind(plot, info), source)
+
+    if plot == 'vertexwise':
+        if info['kind'] == 'nifti':
+            extra = {'bmesh': repr(values['sample_at']), 'interpolation': repr(values['interpolation']),
+                     'mask_medial_wall': repr(values['mask_medial_wall'])}
+            for k in list(extra):
+                if extra[k] == repr(default_of(yab.project_vol2surf, k)): del extra[k]
+            lines.append('lh, rh = ' + _call('yab.project_vol2surf', [repr(info['files'][0])], extra))
+        else:
+            imports |= {'import nibabel as nib'}
+            for side in ('lh', 'rh'):
+                if info['data'].get(side):
+                    lines.append(f"{side} = nib.load({info['data'][side]!r}).darrays[{int(column or 0)}].data")
+                else:
+                    imports.add('import numpy as np')
+                    lines.append(f"{side} = np.full({info['vertices'][side]}, np.nan)  # no file for this hemisphere")
+        if 'surface' in values:
+            lines.append(f"lh_path, rh_path = yab.data.get_surface_paths({values['surface']!r}, 'bmesh')")
+            paths = ['lh_path', 'rh_path']
+        else:
+            paths = [repr(info['surfaces']['lh']), repr(info['surfaces']['rh'])]
+        lines.append('lh_mesh, rh_mesh = ' + _call('yab.load_vertexwise_mesh', paths + ['lh', 'rh'], {}))
+        args = ['lh_mesh', 'rh_mesh']
+    elif plot == 'voxelwise':
+        args = [repr(info['files'][0])]
+    elif plot == 'connectome' and info:
+        if info['kind'] == 'npy':
+            imports.add('import numpy as np')
+            lines.append(f"matrix = np.load({info['files'][0]!r})")
+            values_of = 'matrix'
+        else:
+            lines.append(f'matrix = pd.read_csv({_csv_args(info)})')
+            values_of = 'matrix.to_numpy()'
+        imports.add('import pandas as pd')
+        if match['how'] == 'name':
+            # one side is enough to know the labels
+            if not info['row_labels']: lines.append('matrix.index = matrix.columns')
+            if not info['column_labels']: lines.append('matrix.columns = matrix.index')
+        else:
+            lines.append(f'regions = yab.get_atlas_regions({atlas!r}, {match["category"]!r})')
+            lines.append(f'matrix = pd.DataFrame({values_of}, index=regions, columns=regions)')
+        kwargs['matrix'] = 'matrix'
+    elif info:
+        if info['kind'] == 'nifti':
+            extra = {} if values['interpolation'] == 'linear' else {'interpolation': repr(values['interpolation'])}
+            lines.append('data = ' + _call('yab.project_vol2tract_atlas', [repr(info['files'][0])],
+                                           {'atlas': repr(atlas), **extra}))
+        elif info['kind'] == 'npy':
+            imports.add('import numpy as np')
+            lines.append(f"data = np.load({info['files'][0]!r}).ravel()")
+        else:
+            imports.add('import pandas as pd')
+            lines += _table_code(info, match['how'], column)
+        kwargs['data'] = 'data'
+
+    if plot in CATEGORIES: kwargs['atlas'] = repr(atlas)
+    plot_args = arguments(plot, options, has_data=bool(info))
+    if view3d:
+        # shaders, outlines and sketches cannot be exported
+        for k in ('style', 'outline', 'bmesh_style', 'layout', 'figsize'): plot_args.pop(k, None)
+        plot_args.update(views=['superior'], display_type='object')
+    else:
+        plot_args['export_path'] = 'figure.png'
+    kwargs.update({k: repr(v) for k, v in plot_args.items()})
+
+    call = _call(f'yab.{PLOTS[plot].__name__}', args, kwargs, width=80)
+    if view3d: call = 'plotter = ' + call
+    head = sorted(imports) + ['import yabplot as yab']
+    return '\n'.join(head + [''] + lines + ([''] if lines else []) + [call]) + '\n'

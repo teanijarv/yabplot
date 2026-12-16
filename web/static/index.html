@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>yabplot</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="style.css">
+  <script>
+    // before the page is drawn, so that it does not flash in the other theme
+    const saved = localStorage.getItem('theme')
+    const dark = saved ? saved === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches
+    document.documentElement.dataset.theme = dark ? 'dark' : 'light'
+  </script>
+  <script type="importmap">{"imports": {"three": "./vendor/three/three.module.min.js"}}</script>
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <header>
+    <h1><img src="logo.png" alt="yabplot: yet another brain plot"></h1>
+    <nav>
+      <a href="https://teanijarv.github.io/yabplot/">docs</a>
+      <a href="https://github.com/teanijarv/yabplot">github</a>
+      <button id="theme" type="button"></button>
+    </nav>
+  </header>
+
+  <main>
+    <form id="side" autocomplete="off">
+      <section>
+        <h2>data</h2>
+        <div id="start">
+          <label id="drop">
+            <input id="file" type="file" multiple>
+            <span>drop a file here, or <u>choose one</u></span>
+            <small>table or matrix (csv, tsv, npy), volume (nii), surface values (gii, left and right together)</small>
+          </label>
+          <p>or try an example</p>
+          <ul id="samples"></ul>
+          <p><button id="no-data" type="button" class="link">draw an atlas without data</button></p>
+        </div>
+        <div id="loaded" hidden>
+          <p id="file-names"></p>
+          <p id="file-summary" class="quiet"></p>
+          <label id="column-field" class="field" hidden><span>values</span><select id="column"></select></label>
+          <label id="add-field" hidden>
+            <input id="add" type="file" multiple accept=".gii,.gz">
+            <span><u>add surface files</u></span>
+          </label>
+          <p><button id="reset" type="button" class="link">use another file</button></p>
+        </div>
+        <p id="upload-message" role="status"></p>
+        <p id="privacy" class="quiet" hidden></p>
+      </section>
+
+      <section id="plot-section" hidden>
+        <h2>plot</h2>
+        <div id="suggestions"></div>
+        <label class="field"><span>type</span><select id="plot"></select></label>
+        <label id="atlas-field" class="field"><span>atlas</span><select id="atlas"></select></label>
+        <div id="match" role="status"></div>
+      </section>
+
+      <section id="options-section" hidden>
+        <h2>options</h2>
+        <div id="controls"></div>
+        <details id="more"><summary>more options</summary><div id="more-controls"></div></details>
+        <p><button id="defaults" type="button" class="link">back to defaults</button></p>
+      </section>
+
+      <div id="actions" hidden>
+        <button id="render" type="submit">plot</button>
+        <button id="cancel" type="button" hidden>cancel</button>
+        <span id="progress" role="status"></span>
+      </div>
+    </form>
+
+    <div id="result">
+      <div id="tabs" role="tablist" hidden>
+        <button id="tab-figure" role="tab" type="button" aria-controls="figure" aria-selected="true">figure</button>
+        <button id="tab-scene" role="tab" type="button" aria-controls="scene" aria-selected="false">3d view</button>
+        <span id="stale" hidden>the options have changed since this figure</span>
+        <a id="download" download="figure.png">download png</a>
+      </div>
+      <p id="error" role="alert" hidden></p>
+      <div id="figure" role="tabpanel" aria-labelledby="tab-figure"><p class="quiet">the figure will be shown here.</p></div>
+      <div id="scene" role="tabpanel" aria-labelledby="tab-scene" hidden></div>
+      <ul id="warnings"></ul>
+      <section id="code-section" hidden>
+        <h2>python code</h2>
+        <button id="copy" type="button" class="link">copy</button>
+        <p class="quiet">this is the code that drew the figure. run it next to your file to get the same one.</p>
+        <pre><code id="code"></code></pre>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

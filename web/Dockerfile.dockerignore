@@ -1,0 +1,13 @@
+# only what web/Dockerfile copies
+*
+!pyproject.toml
+!README.md
+!LICENSE
+!MANIFEST.in
+!yabplot
+!docs/assets/yabplot_logo.png
+!web
+**/__pycache__
+**/*.egg-info
+web/.venv
+web/tests
