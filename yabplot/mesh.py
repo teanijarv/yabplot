@@ -4,11 +4,17 @@ import nibabel as nib
 import numpy as np
 import pyvista as pv
 import scipy.sparse as sp
+from collections import OrderedDict
+from scipy.sparse.csgraph import connected_components
+from scipy.spatial import cKDTree
+from vtkmodules.util.numpy_support import numpy_to_vtk, vtk_to_numpy
+from vtkmodules.vtkCommonCore import vtkDoubleArray
+from vtkmodules.vtkFiltersCore import vtkImplicitPolyDataDistance
 from scipy.ndimage import gaussian_filter
 from skimage import measure
 from concurrent.futures import ThreadPoolExecutor
 
-def load_bmesh(bmesh):
+def load_bmesh(bmesh, cortex_only=False):
     """
     Transforms the `bmesh` parameter into a standardized dictionary of PyVista PolyData meshes.
 
@@ -16,10 +22,14 @@ def load_bmesh(bmesh):
     ----------
     bmesh : None, str, dict, or pyvista.PolyData
         - None: Returns an empty dictionary (disables background mesh).
-        - str: Fetches standard meshes from the registry (e.g., 'midthickness').
+        - str: Fetches standard meshes from the registry (e.g., 'midthickness', or
+          'midthickness_cb' with the cerebellum and brainstem).
         - dict: Maps custom meshes to 'L' and 'R' keys. Values can be pre-loaded 
           PyVista PolyData objects or string file paths (which are auto-loaded).
         - pyvista.PolyData: A single unified mesh, mapped to the 'both' key.
+    cortex_only : bool, optional
+        For a standard ``*_cb`` mesh, leave out the cerebellum and brainstem, so each
+        side is the fs_LR 32k cortex alone (as `project_vol2surf` needs). Default False.
 
     Returns
     -------
@@ -31,17 +41,29 @@ def load_bmesh(bmesh):
     The standard meshes are group-average cortical surfaces from the Human
     Connectome Project (fs_LR 32k, 32492 vertices per hemisphere). They are in
     MNI152NLin6Asym space, the MNI152 template distributed with FSL, and cover
-    the cortex only (no cerebellum or brainstem). Custom meshes are used as they
-    are, in whatever space their coordinates are in.
+    the cortex only. Each also comes as ``<name>_cb`` (e.g. 'pial_cb'), which
+    adds the cerebellum and brainstem to each side, in the same space: from
+    FreeSurfer's aseg, with the cerebellum extended by the Diedrichsen 2009 lobule
+    atlas and the brainstem by the midbrain. They are for display: cortical data is
+    still mapped onto the cortex only. The pial, midthickness, white and swm versions
+    share one cerebellum and brainstem; the inflated ones are rounder and moved down
+    to clear the inflated cortex, so they show where the parts are, not their
+    exact position. Custom meshes are used as they are, in whatever space their
+    coordinates are in.
     """
-    from .data import get_surface_paths
+    from .data import get_surface_paths, _get_bmesh_extra_paths
     from .utils import load_gii2pv
 
     if bmesh is None:
         return {}
     if isinstance(bmesh, str):
         lh_path, rh_path = get_surface_paths(bmesh, 'bmesh')
-        return {'L': load_gii2pv(lh_path), 'R': load_gii2pv(rh_path)}
+        meshes = {'L': load_gii2pv(lh_path), 'R': load_gii2pv(rh_path)}
+        if not cortex_only:
+            for h, paths in _get_bmesh_extra_paths(bmesh).items():
+                if paths:
+                    meshes[h] = pv.merge([meshes[h]] + [load_gii2pv(p) for p in paths])
+        return meshes
     if isinstance(bmesh, dict):
         clean_dict = {}
         for k, v in bmesh.items():
@@ -462,6 +484,166 @@ def make_outline_mesh(mesh, line_width):
     return make_cortical_mesh(grown, f[keep], np.zeros(len(v)))
 
 
+# the contacts of the last region sets, as they take a few seconds for a large atlas
+_CONTACT_CACHE = OrderedDict()
+_CONTACT_CACHE_LIMIT = 16
+
+
+def find_region_contacts(meshes, contact=0.1, min_length=4.0):
+    """
+    Where a set of region meshes touch each other, for drawing outlines between them.
+
+    Regions meshed together share their wall faces exactly, and such regions form a structure
+    (e.g. the lobules of the cerebellum). A structure gets one outer surface, made of the faces
+    that are not walls, and its borders are where a wall meets that surface. Structures that touch
+    without sharing faces (regions meshed apart) get a line where they come within `contact` mm
+    of each other, leaving out pieces shorter than `min_length` mm.
+
+    Returns a dict with 'surfaces' (one closed outer surface per structure), 'neighbours'
+    (per structure, the nearby other structures merged into one mesh, or None), 'distances'
+    (per structure, each point's signed distance to the nearest other structure, measured
+    up to about 3 mm away, inf beyond) and 'lines' (the borders as line segments, or None).
+    """
+    key = tuple(id(m) for m in meshes) + (contact, min_length)
+    if key in _CONTACT_CACHE:
+        _CONTACT_CACHE.move_to_end(key)
+        return _CONTACT_CACHE[key][1]
+
+    meshes_tri = [m if m.is_all_triangles else m.triangulate() for m in meshes]
+    faces = [m.faces.reshape(-1, 4)[:, 1:] for m in meshes_tri]
+
+    # wall faces: the ones another region has too (same face centre). the face itself is one
+    # of the two nearest, the other one tells which region shares it
+    centres = [np.asarray(m.cell_centers().points) for m in meshes_tri]
+    owner = np.repeat(np.arange(len(meshes)), [len(c) for c in centres])
+    all_centres = np.vstack(centres)
+    gap, nearest = cKDTree(all_centres).query(all_centres, k=2)
+    other = np.where(owner[nearest[:, 0]] != owner, nearest[:, 0], nearest[:, 1])
+    shared = (owner[other] != owner) & (np.linalg.norm(all_centres[other] - all_centres, axis=1) < 1e-4)
+    walls = np.split(shared, np.cumsum([len(c) for c in centres])[:-1])
+    pairs = set(zip(owner[shared].tolist(), owner[other[shared]].tolist()))
+
+    # structures: regions joined by walls
+    n = len(meshes)
+    rows, cols = (np.array(x, dtype=int) for x in zip(*pairs)) if pairs else (np.array([], int), np.array([], int))
+    _, label = connected_components(sp.coo_matrix((np.ones(len(rows)), (rows, cols)), shape=(n, n)),
+                                    directed=False)
+    surfaces = []
+    for s in np.unique(label):
+        pieces = []
+        for i in np.flatnonzero(label == s):
+            keep = faces[i][~walls[i]]
+            if len(keep):
+                pieces.append(pv.PolyData(np.asarray(meshes_tri[i].points), np.c_[np.full(len(keep), 3), keep].ravel()))
+        if not pieces:
+            continue
+        outer = pv.merge(pieces).clean(tolerance=1e-5, absolute=True) if len(pieces) > 1 else pieces[0].clean()
+        outer = pv.PolyData(np.array(outer.points), outer.faces)
+        surfaces.append(_orient_outward(outer))
+
+    # borders inside a structure: edges between a wall face and an outer face
+    segments = []
+    for m, f, w in zip(meshes_tri, faces, walls):
+        if not w.any() or w.all():
+            continue
+        edges = np.sort(np.concatenate([f[:, [0, 1]], f[:, [1, 2]], f[:, [2, 0]]]), axis=1)
+        is_wall = np.tile(w, 3)
+        order = np.lexsort((is_wall, edges[:, 1], edges[:, 0]))
+        edges, is_wall = edges[order], is_wall[order]
+        mixed = (edges[1:] == edges[:-1]).all(axis=1) & (is_wall[1:] != is_wall[:-1])
+        segments.append(np.asarray(m.points)[edges[1:][mixed]])
+    lines = []
+    if segments:
+        # each border is in both regions' meshes: keep it once
+        seg = np.vstack(segments)
+        points, index = np.unique(np.round(seg.reshape(-1, 3), 5), axis=0, return_inverse=True)
+        index = np.unique(np.sort(index.reshape(-1, 2), axis=1), axis=0)
+        lines.append(pv.PolyData(points, lines=np.c_[np.full(len(index), 2), index].ravel()))
+
+    # between structures: how close each comes to the others, and a line where they touch,
+    # drawn on the first one. distances only near each neighbour, the rest stays at inf
+    bounds = [np.array(s.bounds) for s in surfaces]
+    neighbours, distances, functions, trees = [], [], {}, {}
+    for i, surface in enumerate(surfaces):
+        points = np.asarray(surface.points)
+        nearest = np.full(len(points), np.inf)
+        nearest_later = np.full(len(points), np.inf)
+        near = []
+        for j, b in enumerate(bounds):
+            if j == i:
+                continue
+            close = np.flatnonzero(np.all((points >= b[::2] - 3) & (points <= b[1::2] + 3), axis=1))
+            if len(close) == 0:
+                continue
+            # only the points with one of its vertices within 3 mm (+1 for the edge length)
+            if j not in trees:
+                trees[j] = cKDTree(np.asarray(surfaces[j].points))
+            close = close[np.isfinite(trees[j].query(points[close], distance_upper_bound=4)[0])]
+            if len(close) == 0:
+                continue
+            near.append(surfaces[j])
+            if j not in functions:
+                functions[j] = vtkImplicitPolyDataDistance()
+                functions[j].SetInput(surfaces[j])
+            values = vtkDoubleArray()
+            functions[j].FunctionValue(numpy_to_vtk(points[close], deep=True), values)
+            d = vtk_to_numpy(values)
+            nearest[close] = np.minimum(nearest[close], d)
+            if j > i:
+                nearest_later[close] = np.minimum(nearest_later[close], d)
+        neighbours.append(pv.merge(near) if near else None)
+        distances.append(nearest)
+        if not np.isfinite(nearest_later).any():
+            continue
+        probe = pv.PolyData(points, surface.faces)
+        probe['Distance'] = np.minimum(nearest_later, 1e3)
+        found = probe.contour([contact], scalars='Distance')
+        if found.n_cells == 0:
+            continue
+        found = found.connectivity()
+        sizes = found.compute_cell_sizes(length=True, area=False, volume=False)['Length']
+        region = found.cell_data['RegionId']
+        long_enough = np.isin(region, [r for r in np.unique(region) if sizes[region == r].sum() >= min_length])
+        if long_enough.any():
+            segments = found.lines.reshape(-1, 3)[long_enough]
+            lines.append(pv.PolyData(np.asarray(found.points), lines=segments.ravel()).clean())
+
+    result = {'surfaces': surfaces, 'neighbours': neighbours, 'distances': distances,
+              'lines': pv.merge(lines).clean() if lines else None}
+    _CONTACT_CACHE[key] = (meshes, result)  # the meshes are kept so that their ids stay unique
+    if len(_CONTACT_CACHE) > _CONTACT_CACHE_LIMIT:
+        _CONTACT_CACHE.popitem(last=False)
+    return result
+
+
+def make_structure_outline(contacts, index, line_width):
+    """
+    Outline mesh (see `make_outline_mesh`) of structure `index` of `find_region_contacts`,
+    without the faces that end up inside a neighbouring structure.
+    """
+    shell = make_outline_mesh(contacts['surfaces'][index], line_width)
+    # grown along the normals, so only points closer than line_width can end up inside a
+    # neighbour (the outline keeps the surface's points in order)
+    candidate = np.flatnonzero(contacts['distances'][index] <= line_width)
+    if len(candidate) == 0:
+        return shell
+
+    # the distance function takes a while to set up, so it is kept with the contacts
+    functions = contacts.setdefault('functions', {})
+    if index not in functions:
+        function = vtkImplicitPolyDataDistance()
+        function.SetInput(contacts['neighbours'][index])
+        functions[index] = function
+    values = vtkDoubleArray()
+    functions[index].FunctionValue(numpy_to_vtk(np.asarray(shell.points)[candidate], deep=True), values)
+    inside = np.zeros(shell.n_points, dtype=bool)
+    inside[candidate] = vtk_to_numpy(values) <= 0
+
+    f = shell.faces.reshape(-1, 4)[:, 1:]
+    keep = ~inside[f].any(axis=1)
+    return pv.PolyData(np.asarray(shell.points), np.c_[np.full(keep.sum(), 3), f[keep]].ravel())
+
+
 def scatter_dots(mesh, shade, density=24.0, seed=0):
     """scatter dots over a triangle mesh (per mm2), keeping more where the per-vertex shade (0-1) is high."""
     v, f = extract_polydata(mesh)
@@ -491,6 +673,21 @@ def find_visible_points(mesh, points, view_pos, cell=1.0, depth=8.0):
     front = np.full(cells.max() + 1, -np.inf)
     np.maximum.at(front, cells[:len(surface)], surface @ view_pos)
     return points @ view_pos > front[cells[len(surface):]] - depth
+
+
+def _orient_outward(mesh):
+    """
+    a closed mesh with point normals that point out. its faces are first made consistent,
+    then flipped if the enclosed volume is negative: vtk's automatic orientation can turn
+    a mesh inside out.
+    """
+    mesh = mesh.compute_normals(consistent_normals=True, auto_orient_normals=False, split_vertices=False)
+    points, faces = np.array(mesh.points), mesh.faces.reshape(-1, 4)[:, 1:]
+    signed = np.einsum('ij,ij->i', points[faces[:, 0]], np.cross(points[faces[:, 1]], points[faces[:, 2]]))
+    if signed.sum() < 0:
+        mesh = pv.PolyData(points, faces=np.column_stack([np.full(len(faces), 3), faces[:, ::-1]]).ravel())
+        mesh = mesh.compute_normals(consistent_normals=False, split_vertices=False)
+    return mesh
 
 
 def lines_from_streamlines(streamlines):

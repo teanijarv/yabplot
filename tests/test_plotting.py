@@ -335,6 +335,13 @@ def test_subcortical_plot_regions_separately(tmp_path):
         assert f.stat().st_size > 0, f"{f.name} is empty"
 
 
+def test_plot_regions_separately_border_width(tmp_path):
+    """The documented outline key border_width also works when regions are plotted one by one."""
+    yab.plot_subcortical(atlas='aseg', display_type='matplotlib', plot_regions_separately=True,
+                         views=['superior'], outline={'border_width': 0.5}, export_path=str(tmp_path))
+    assert list(tmp_path.glob("*.png"))
+
+
 def test_subcortical_cmap_object_atlas_mode():
     """A Colormap object (not just a str) must work in atlas mode (data=None).
 

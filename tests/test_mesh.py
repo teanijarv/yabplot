@@ -34,3 +34,39 @@ def test_get_region_boundaries():
     assert lines.n_lines > 0
     assert np.all((lines.points[:, 0] > -1) & (lines.points[:, 0] < 0))
     assert get_region_boundaries(verts, faces, labels, region_ids=[3]) is None
+
+
+def _box_pair():
+    """two boxes that share the wall at x=0 (the second mirrors the first)."""
+    left = pv.Box(bounds=(-10, 0, -5, 5, -5, 5), level=2).triangulate()
+    right = left.reflect((1, 0, 0), point=(0, 0, 0))
+    return left, right
+
+
+def test_find_region_contacts_shared_walls():
+    """Regions with a shared wall make one closed structure, with a border line along the wall's rim."""
+    from yabplot.mesh import find_region_contacts
+    contacts = find_region_contacts(list(_box_pair()))
+    assert len(contacts['surfaces']) == 1
+    assert contacts['surfaces'][0].n_open_edges == 0
+    lines = contacts['lines']
+    assert lines is not None
+    assert np.allclose(lines.points[:, 0], 0, atol=1e-6)
+    # the rim of the 10 x 10 wall, once
+    assert np.isclose(lines.compute_cell_sizes()['Length'].sum(), 40, atol=1e-6)
+
+
+def test_find_region_contacts_separate_meshes():
+    """Regions meshed apart stay separate structures and get a line where they overlap."""
+    from yabplot.mesh import find_region_contacts, make_structure_outline
+    a = pv.Sphere(radius=10, theta_resolution=60, phi_resolution=60)
+    b = a.translate((18, 0, 0))
+    far = a.translate((100, 0, 0))
+    contacts = find_region_contacts([a, b, far])
+    assert len(contacts['surfaces']) == 3
+    assert contacts['lines'] is not None
+    assert contacts['neighbours'][2] is None
+    # the outline of the first sphere has no part inside the second
+    shell = make_structure_outline(contacts, 0, 1.0)
+    inside = np.linalg.norm(shell.points[np.unique(shell.faces.reshape(-1, 4)[:, 1:])] - (18, 0, 0), axis=1) < 10
+    assert not inside.any()

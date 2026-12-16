@@ -13,7 +13,7 @@ from matplotlib.pyplot import get_cmap
 from scipy.ndimage import gaussian_filter
 
 from .data import (
-    get_surface_paths, _resolve_resource_path, _find_cortical_files,
+    get_surface_paths, _get_bmesh_extra_paths, _resolve_resource_path, _find_cortical_files,
     _find_subcortical_files, _find_tract_files, get_atlas_regions,
     get_available_resources
 )
@@ -32,7 +32,7 @@ from .mesh import (
 from .scene import (
     get_view_configs, prepare_plotter, setup_plotter, add_context_to_view,
     set_camera, finalize_plot, get_shading_preset, add_colorbars,
-    add_shader, get_outline_kwargs, add_outline_to_view,
+    add_shader, get_outline_kwargs, add_outline_to_view, add_region_outlines_to_view,
     add_drawing_to_view, add_context_drawing_to_view
 )
 
@@ -141,8 +141,13 @@ def _render_cortical_views(lh_v, lh_f, lh_vals, rh_v, rh_f, rh_vals, is_cat,
                            views, layout, figsize, cmap, vminmax, nan_color,
                            style, zoom, proc_vertices, display_type, export_path,
                            lut_colors=None, max_id=None,
-                           contour_layers=None, outline=None):
-    """Internal helper to render cortical data."""
+                           contour_layers=None, outline=None, extra_meshes=None):
+    """Internal helper to render cortical data.
+
+    extra_meshes: {'L': mesh, 'R': mesh} of other parts (a *_cb mesh's cerebellum and
+    brainstem), drawn without data in nan_color.
+    """
+    extra_meshes = extra_meshes or {}
 
     # setup colors and vminmax
     n_colors = 256
@@ -196,8 +201,9 @@ def _render_cortical_views(lh_v, lh_f, lh_vals, rh_v, rh_f, rh_vals, is_cat,
             if rh_base.n_points > 0: view_bases.append(rh_base)
             view_pieces.extend(rh_parts)
 
-        # brain meshes
-        for b_mesh in view_bases:
+        # brain meshes, and the parts that get no data
+        view_extras = [m for h, m in extra_meshes.items() if cfg['side'] in [h, 'both']]
+        for b_mesh in view_bases + view_extras:
             actor = plotter.add_mesh(b_mesh, color=nan_color, smooth_shading=True, **shading_params)
             add_shader(actor, style)
 
@@ -230,6 +236,11 @@ def _render_cortical_views(lh_v, lh_f, lh_vals, rh_v, rh_f, rh_vals, is_cat,
                 add_outline_to_view(plotter, make_cortical_mesh(v, f, raw), **outline_kwargs)
             if style == 'sketch':
                 add_drawing_to_view(plotter, make_cortical_mesh(v, f, raw), cfg['pos'], line_width=0)
+        for e_mesh in view_extras:
+            if outline_kwargs:
+                add_outline_to_view(plotter, e_mesh, **outline_kwargs)
+            if style == 'sketch':
+                add_drawing_to_view(plotter, e_mesh, cfg['pos'], line_width=0)
 
         set_camera(plotter, cfg, zoom=zoom)
         plotter.hide_axes()
@@ -292,7 +303,8 @@ def plot_cortical(data=None, atlas=None, custom_atlas_path=None, ax=None, cbar_k
         Grid layout for subplots. If None, automatically calculated based on the number of views.
     bmesh : str
         Name of the background context brain mesh (e.g., 'midthickness', 'white', 'swm', etc).
-        Default is 'midthickness'.
+        Default is 'midthickness'. The ``*_cb`` meshes (e.g., 'midthickness_cb') add the
+        cerebellum and brainstem, drawn in `nan_color`; the data goes on the cortex only.
     figsize : tuple (width, height), optional
         Window size in inches. If None, automatically calculated based on the number of views and layout.
     cmap : str or matplotlib.colors.Colormap, optional
@@ -301,7 +313,8 @@ def plot_cortical(data=None, atlas=None, custom_atlas_path=None, ax=None, cbar_k
         Manual lower and upper bounds for the colormap. If [None, None],
         bounds are inferred from the data range.
     nan_color : tuple or str, optional
-        Color for regions with missing (NaN) data or the medial wall. Default is white.
+        Color for regions with missing (NaN) data or the medial wall, and for the cerebellum
+        and brainstem of a ``*_cb`` bmesh. Default is white.
     style : str, optional
         3D-looking ('default', 'matte', 'glossy', 'sculpted', 'soft') or 2D-looking style
         ('flat', 'toon', 'sketch'). The 2D-looking ones have an `outline` by default. The dots
@@ -356,10 +369,12 @@ def plot_cortical(data=None, atlas=None, custom_atlas_path=None, ax=None, cbar_k
         atlas = 'aparc'
     is_cat = (data is None)
 
-    # load brain mesh
+    # load brain mesh: the cortex gets the data, any other parts (*_cb) are drawn without
     b_lh_path, b_rh_path = get_surface_paths(bmesh, 'bmesh')
     lh_v, lh_f = load_gii(b_lh_path)
     rh_v, rh_f = load_gii(b_rh_path)
+    extra_meshes = {h: pv.merge([load_gii2pv(p) for p in paths])
+                    for h, paths in _get_bmesh_extra_paths(bmesh).items() if paths}
 
     # resolve atlas
     atlas_dir = _resolve_resource_path(atlas, 'cortical', custom_path=custom_atlas_path)
@@ -390,7 +405,7 @@ def plot_cortical(data=None, atlas=None, custom_atlas_path=None, ax=None, cbar_k
         lh_v, lh_f, lh_vals_raw, rh_v, rh_f, rh_vals_raw, is_cat, ax, cbar_kwargs,
         views, layout, figsize, cmap, vminmax, nan_color, style,
         zoom, proc_vertices, display_type, export_path, lut_colors, max_id,
-        contour_layers, outline
+        contour_layers, outline, extra_meshes
     )
 
 
@@ -584,7 +599,8 @@ def plot_subcortical(data=None, atlas=None, custom_atlas_path=None, ax=None, cba
         follow when the brain is rotated.
     bmesh : pyvista.PolyData or dict, optional
         Configure background context brain mesh. Accepts a string
-        (e.g., 'midthickness', 'white', 'swm', etc), single PolyData (used for both hemispheres)
+        (e.g., 'midthickness', 'white', 'swm', etc; 'midthickness_cb' etc. add the cerebellum
+        and brainstem), single PolyData (used for both hemispheres)
         or a dict with 'L'/'R' keys. Default is 'midthickness'.
     bmesh_alpha : float, optional
         Opacity of the context brain mesh. Default is 0.15.
@@ -633,11 +649,16 @@ def plot_subcortical(data=None, atlas=None, custom_atlas_path=None, ax=None, cba
         Only applies in atlas (no-data) mode; ignored when `data` is given. If False
         (default), every region is assigned its own independent color.
     outline : bool or dict, optional
-        Draw an outline around each region. By default it is drawn for the 2D-looking
-        styles ('flat', 'toon' and 'sketch') and left out for the others. Use True or False to choose,
-        or a dict to change its look, e.g. ``{'color': 'gray', 'line_width': 1.0}`` (width in mm,
-        default is black and 0.6). Regions made transparent with `nan_alpha` get no
-        outline. With `plot_regions_separately`, the 'flat' style has no outline by default.
+        Draw an outline around the regions, and a line where two regions touch. By default it is
+        drawn for the 2D-looking styles ('flat', 'toon' and 'sketch') and left out for the others.
+        Use True or False to choose, or a dict to change its look, e.g.
+        ``{'color': 'gray', 'line_width': 1.0, 'border_width': 0.5}`` (default black, 0.6 and
+        0.6 times `line_width`). The widths are in mm for a view of the whole brain and are scaled
+        with the view, so they look the same when the regions fill it (e.g. with ``bmesh=None``).
+        Regions meshed together, with shared walls, get one outline around them all and exact
+        lines between them. Regions made transparent with `nan_alpha` get no outline. With
+        `plot_regions_separately`, each region gets its own outline (width in mm, not scaled), and
+        the 'flat' style has none by default.
     bmesh_style : {'default', 'glass'}, optional
         Look of the context brain. 'default' has the same transparency everywhere, 'glass' is clear
         in the middle and darker towards the edges, so it covers less of the data.
@@ -825,6 +846,7 @@ def plot_subcortical(data=None, atlas=None, custom_atlas_path=None, ax=None, cba
             add_context_drawing_to_view(plotter, ctx_meshes, cfg)
 
         # add regions
+        outlined = []
         for name, mesh in meshes.items():
             # side filtering using pre-calculated tokens
             is_left, is_right = side_info[name]
@@ -853,7 +875,7 @@ def plot_subcortical(data=None, atlas=None, custom_atlas_path=None, ax=None, cba
             add_shader(actor, style)
             # an outline would shine through transparent regions
             if outline_kwargs and props['opacity'] == 1:
-                add_outline_to_view(plotter, mesh, **outline_kwargs)
+                outlined.append(mesh)
             if style == 'sketch':
                 add_drawing_to_view(plotter, mesh, cfg['pos'], line_width=0, opacity=props['opacity'])
 
@@ -861,6 +883,9 @@ def plot_subcortical(data=None, atlas=None, custom_atlas_path=None, ax=None, cba
                  scalar_bar_mapper = actor.mapper
 
         set_camera(plotter, cfg, zoom=zoom)
+        # after the camera, as the line width follows the size of the view
+        if outlined:
+            add_region_outlines_to_view(plotter, outlined, **outline_kwargs)
         plotter.hide_axes()
 
     # colorbar
@@ -987,7 +1012,8 @@ def plot_tracts(data=None, atlas=None, custom_atlas_path=None, ax=None, cbar_kwa
         follow when the brain is rotated.
     bmesh : pyvista.PolyData or dict, optional
         Configure background context brain mesh. Accepts a string
-        (e.g., 'midthickness', 'white', 'swm', etc), single PolyData (used for both hemispheres)
+        (e.g., 'midthickness', 'white', 'swm', etc; 'midthickness_cb' etc. add the cerebellum
+        and brainstem), single PolyData (used for both hemispheres)
         or a dict with 'L'/'R' keys. Default is 'midthickness'.
     bmesh_alpha : float, optional
         Opacity of the context brain mesh. Default is 0.15.
@@ -1455,7 +1481,8 @@ def plot_connectome(matrix=None, atlas=None, custom_atlas_path=None, ax=None, cb
         and lines of a 'sketch' are drawn for the camera angle of each view, so they do not
         follow when the brain is rotated.
     bmesh_type : str, optional
-        surface to render as context (e.g., 'midthickness'). default is 'midthickness'.
+        surface to render as context (e.g., 'midthickness', or 'midthickness_cb' with the
+        cerebellum and brainstem). default is 'midthickness'. Nodes are placed on the cortex.
     bmesh_alpha : float, optional
         Opacity of the context brain mesh. Default is 0.15.
     bmesh_color : str, optional
@@ -1503,12 +1530,8 @@ def plot_connectome(matrix=None, atlas=None, custom_atlas_path=None, ax=None, cb
         elif atlas in resources.get('subcortical', []): category = 'subcortical'
         else: raise ValueError(f"atlas '{atlas}' not found in registry.")
 
-    # load visual context brain securely
-    bmesh = {}
-    if bmesh_type:
-        b_lh_path, b_rh_path = get_surface_paths(bmesh_type, 'bmesh')
-        bmesh['L'] = load_gii2pv(b_lh_path)
-        bmesh['R'] = load_gii2pv(b_rh_path)
+    # load visual context brain (with the cerebellum and brainstem of a *_cb mesh)
+    bmesh = load_bmesh(bmesh_type) if bmesh_type else {}
 
     # compute spatial centers
     centroids, region_names, atlas_colors = _extract_centroids(category, atlas, custom_atlas_path, bmesh_type)
@@ -1725,8 +1748,9 @@ def plot_voxelwise(nii_path, threshold='95%', n_levels=20, ax=None, cbar_kwargs=
         style only changes the context brain and the lines that are drawn on the data.
     bmesh : str, dict, or pyvista.PolyData, optional
         Background context brain mesh. Accepts the name of a built-in mesh
-        (e.g. 'midthickness', 'pial'; see `get_available_resources('bmesh')`),
-        a single PolyData, a dict with 'L'/'R' keys, or None to hide it.
+        (e.g. 'midthickness', 'pial', or 'pial_cb' with the cerebellum and brainstem; see
+        `get_available_resources('bmesh')`), a single PolyData, a dict with 'L'/'R' keys, or
+        None to hide it.
         The built-in meshes are in MNI152NLin6Asym space (see Notes).
         Default is 'midthickness'.
     bmesh_alpha : float, optional

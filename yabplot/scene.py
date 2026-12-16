@@ -3,7 +3,8 @@ import numpy as np
 import pyvista as pv
 import warnings
 
-from .mesh import make_outline_mesh, scatter_dots, find_visible_points
+from .mesh import (make_outline_mesh, scatter_dots, find_visible_points, find_region_contacts,
+                   make_structure_outline)
 
 # 2D-looking styles, these have an outline by default
 OUTLINED_STYLES = ('flat', 'toon', 'sketch')
@@ -283,13 +284,14 @@ def get_outline_kwargs(outline, style, line_width=0.6):
         kwargs.update(outline)
     return kwargs
 
-def add_outline_to_view(plotter, mesh, line_width, depth_offset=0, culling='front', **kwargs):
+def add_outline_to_view(plotter, mesh, line_width, depth_offset=0, culling='front', border_width=None, **kwargs):
     """
     Adds an outline around a closed mesh: a slightly larger copy that only shows its far side,
     so it looks right from any angle.
 
     With a depth_offset (about 200 per mm) the outline is drawn as if it was further away. This way
     tubes that run close to each other get one common outline instead of one each.
+    border_width (lines between touching regions) is not used here: there are no neighbours.
     """
     actor = plotter.add_mesh(make_outline_mesh(mesh, line_width), culling=culling, reset_camera=False, **kwargs)
     actor.mapper.SetResolveCoincidentTopologyToPolygonOffset()
@@ -297,6 +299,40 @@ def add_outline_to_view(plotter, mesh, line_width, depth_offset=0, culling='fron
     # same camera framing with and without an outline
     actor.UseBoundsOff()
     return actor
+
+def add_region_outlines_to_view(plotter, meshes, line_width, border_width=None, depth_offset=-60,
+                                **kwargs):
+    """
+    Adds outlines to regions that can touch each other (see `find_region_contacts`): one
+    outline around each structure, cut where it would show inside a neighbour, and a line
+    along the borders between regions. Returns the added actors.
+
+    The widths (in mm, border_width by default 0.6 times line_width) are for a view 200 mm
+    high, about a whole brain, and are scaled with the view, so the lines look as thick when
+    a few small regions fill it. Call it after the camera is set. The borders are drawn as if
+    they were depth_offset closer (about 200 per mm), so the surface does not cover them.
+    """
+    contacts = find_region_contacts(meshes)
+    scale = 2 * plotter.camera.parallel_scale / 200
+    actors = []
+
+    for k in range(len(contacts['surfaces'])):
+        shell = make_structure_outline(contacts, k, line_width * scale)
+        if shell.n_cells == 0:
+            continue
+        actor = plotter.add_mesh(shell, culling='front', reset_camera=False, **kwargs)
+        actor.UseBoundsOff()
+        actors.append(actor)
+
+    if contacts['lines'] is not None:
+        width = (0.6 * line_width if border_width is None else border_width) * scale
+        tubes = contacts['lines'].strip().tube(radius=width / 2, n_sides=6)
+        actor = plotter.add_mesh(tubes, reset_camera=False, **kwargs)
+        actor.mapper.SetResolveCoincidentTopologyToPolygonOffset()
+        actor.mapper.SetRelativeCoincidentTopologyPolygonOffsetParameters(0, depth_offset)
+        actor.UseBoundsOff()
+        actors.append(actor)
+    return actors
 
 def add_drawing_to_view(plotter, mesh, view_pos, line_width=0.7, color='black', opacity=1.0,
                         dots=True, see_through=False):

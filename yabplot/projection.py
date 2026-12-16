@@ -57,8 +57,8 @@ def project_vol2surf(nii_path, bmesh='midthickness', mask_medial_wall=True, inte
 
     inv_affine = np.linalg.inv(img.affine)
 
-    # load brain mesh
-    loaded_meshes = load_bmesh(bmesh)
+    # load brain mesh (the cortex only: a *_cb mesh's cerebellum and brainstem get no data)
+    loaded_meshes = load_bmesh(bmesh, cortex_only=True)
 
     if interpolation not in ['linear', 'nearest']:
         raise ValueError("interpolation must be 'linear' or 'nearest'")
