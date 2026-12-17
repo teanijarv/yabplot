@@ -625,37 +625,6 @@ def make_structure_outline(contacts, index, line_width):
     return pv.PolyData(np.asarray(shell.points), np.c_[np.full(keep.sum(), 3), f[keep]].ravel())
 
 
-def scatter_dots(mesh, shade, density=24.0, seed=0):
-    """scatter dots over a triangle mesh (per mm2), keeping more where the per-vertex shade (0-1) is high."""
-    v, f = extract_polydata(mesh)
-    rng = np.random.default_rng(seed)
-    areas = mesh.compute_cell_sizes(length=False, volume=False)['Area']
-    n_dots = int(density * areas.sum())
-
-    # random faces (by area) and a random position inside each of them
-    tri = f[rng.choice(len(f), size=n_dots, p=areas / areas.sum())]
-    weights = rng.dirichlet([1, 1, 1], size=n_dots)
-
-    keep = rng.random(n_dots) < (weights * shade[tri]).sum(axis=1)
-    return (weights[keep, :, None] * v[tri[keep]]).sum(axis=1)
-
-
-def find_visible_points(mesh, points, view_pos, cell=1.0, depth=8.0):
-    """mask of the points that are not hidden behind another part of the mesh, seen from view_pos."""
-    surface = scatter_dots(mesh, np.ones(mesh.n_points), density=10.0)
-
-    # position on the screen, as cells of a grid
-    screen = np.linalg.svd(view_pos[None, :])[2][1:].T
-    cells = np.floor(np.vstack([surface, points]) @ screen / cell).astype(int)
-    cells -= cells.min(axis=0)
-    cells = np.ravel_multi_index(cells.T, cells.max(axis=0) + 1)
-
-    # the part of the surface closest to the camera in each cell
-    front = np.full(cells.max() + 1, -np.inf)
-    np.maximum.at(front, cells[:len(surface)], surface @ view_pos)
-    return points @ view_pos > front[cells[len(surface):]] - depth
-
-
 def _flipped_faces(faces):
     """mask of the faces wound against most of the faces they connect to over edges with two faces."""
     n = len(faces)

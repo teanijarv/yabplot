@@ -3,11 +3,10 @@ import numpy as np
 import pyvista as pv
 import warnings
 
-from .mesh import (make_outline_mesh, scatter_dots, find_visible_points, find_region_contacts,
-                   make_structure_outline)
+from .mesh import make_outline_mesh, find_region_contacts, make_structure_outline
 
 # 2D-looking styles, these have an outline by default
-OUTLINED_STYLES = ('flat', 'toon', 'sketch')
+OUTLINED_STYLES = ('flat', 'toon')
 
 # shading that is not possible with the lighting parameters, done for each pixel on the graphics card.
 # normalVCVSOutput is the direction of the surface as seen from the camera (z = towards the camera)
@@ -37,11 +36,9 @@ def get_shading_preset(style_name):
     - 'default': Balanced, no shine.
     - 'matte':   (Soft) High ambient, low contrast. Good for reading atlas colors.
     - 'sculpted':(Hard) Stronger shadows, higher contrast. Good for showing anatomy.
-    - 'glossy':  (Shiny) Wet/Plastic look with specular highlights.
     - 'soft':    Darker towards the edges and folds, without a light direction (see SHADERS).
     - 'flat':    No lighting, only the colors.
     - 'toon':    Stepped shadows, like in a cartoon (see SHADERS).
-    - 'sketch':  Same as 'flat', the plots add the drawing on top of it.
     """
     # ambient + 0.9 * diffuse is about 1, so that the brightest parts show the true color
     presets = {
@@ -68,23 +65,8 @@ def get_shading_preset(style_name):
             'diffuse': 0.6,
             'specular_power': 10
         },
-        # strong shine, sharp highlights
-        'glossy': {
-            'lighting': True,
-            'specular': 0.3,
-            'ambient': 0.46,
-            'diffuse': 0.6,
-            'specular_power': 30
-        },
         # flat 2D
         'flat': {
-            'lighting': False,
-            'ambient': 1.0,
-            'diffuse': 0.0,
-            'specular': 0.0
-        },
-        # flat 2D under the drawn lines and dots
-        'sketch': {
             'lighting': False,
             'ambient': 1.0,
             'diffuse': 0.0,
@@ -326,58 +308,6 @@ def add_region_outlines_to_view(plotter, meshes, line_width, border_width=None, 
         actor.mapper.SetRelativeCoincidentTopologyPolygonOffsetParameters(0, depth_offset)
         actor.UseBoundsOff()
         actors.append(actor)
-    return actors
-
-def add_drawing_to_view(plotter, mesh, view_pos, line_width=0.7, color='black', opacity=1.0,
-                        dots=True, see_through=False):
-    """
-    Draws a surface for the 'sketch' style: an outline where it turns out of sight and
-    small dots where it turns away from the camera. The drawing only fits the given view.
-    With a line_width of 0 only the dots are drawn.
-
-    With see_through, the hidden parts are left out here, as there is no solid surface
-    in the scene that would cover them. Returns the added actors.
-    """
-    view_pos = np.array(view_pos, dtype=float)
-    kwargs = dict(color=color, opacity=opacity, lighting=False, reset_camera=False)
-    actors = []
-
-    # 1 = facing the camera, 0 = seen edge-on
-    mesh = mesh.triangulate()
-    mesh['Facing'] = mesh.point_normals @ view_pos
-
-    if line_width > 0:
-        outline = mesh.contour([0], scalars='Facing')
-        if see_through and outline.n_points > 0:
-            # keep only the lines whose points are all visible
-            outline['Visible'] = find_visible_points(mesh, outline.points, view_pos).astype(float)
-            outline = outline.remove_cells(outline.point_data_to_cell_data()['Visible'] < 1)
-        if outline.n_lines > 0:
-            tube = outline.strip().tube(radius=line_width / 2, n_sides=8)
-            actors.append(plotter.add_mesh(tube, **kwargs))
-
-    if dots:
-        points = scatter_dots(mesh, (1 - np.abs(mesh['Facing'])) ** 3)
-        if see_through and len(points) > 0:
-            points = points[find_visible_points(mesh, points, view_pos)]
-        if len(points) > 0:
-            # slightly in front of the surface so that they are not hidden by it
-            disc = pv.Polygon(radius=0.08, normal=view_pos, n_sides=6)
-            discs = pv.PolyData(points + 0.3 * view_pos).glyph(geom=disc, scale=False, orient=False)
-            actors.append(plotter.add_mesh(discs, **kwargs))
-
-    return actors
-
-def add_context_drawing_to_view(plotter, bmesh, view_cfg):
-    """
-    Draws the context mesh for the 'sketch' style, on top of the transparent one.
-    """
-    actors = []
-    if not bmesh: return actors
-    for h, mesh in bmesh.items():
-        if (view_cfg['side'] == 'L' and h == 'R') or (view_cfg['side'] == 'R' and h == 'L'): continue
-        actors += add_drawing_to_view(plotter, mesh, view_cfg['pos'], line_width=0.5,
-                                      color='#555555', opacity=0.5, see_through=True)
     return actors
 
 def set_camera(plotter, view_cfg, zoom=1.0, distance=200):
