@@ -28,8 +28,7 @@ def load_bmesh(bmesh, cortex_only=False):
           PyVista PolyData objects or string file paths (which are auto-loaded).
         - pyvista.PolyData: A single unified mesh, mapped to the 'both' key.
     cortex_only : bool, optional
-        For a standard ``*_cb`` mesh, leave out the cerebellum and brainstem, so each
-        side is the fs_LR 32k cortex alone (as `project_vol2surf` needs). Default False.
+        For a standard ``*_cb`` mesh, leave out the cerebellum and brainstem. Default False.
 
     Returns
     -------
@@ -41,15 +40,10 @@ def load_bmesh(bmesh, cortex_only=False):
     The standard meshes are group-average cortical surfaces from the Human
     Connectome Project (fs_LR 32k, 32492 vertices per hemisphere). They are in
     MNI152NLin6Asym space, the MNI152 template distributed with FSL, and cover
-    the cortex only. Each also comes as ``<name>_cb`` (e.g. 'pial_cb'), which
-    adds the cerebellum and brainstem to each side, in the same space: from
-    FreeSurfer's aseg, with the cerebellum extended by the Diedrichsen 2009 lobule
-    atlas and the brainstem by the midbrain. They are for display: cortical data is
-    still mapped onto the cortex only. The pial, midthickness, white and swm versions
-    share one cerebellum and brainstem; the inflated ones are rounder and moved down
-    to clear the inflated cortex, so they show where the parts are, not their
-    exact position. Custom meshes are used as they are, in whatever space their
-    coordinates are in.
+    the cortex only. Each also comes as ``<name>_cb`` (e.g. 'pial_cb') with the
+    cerebellum and brainstem added, for display only: data still goes on the cortex.
+    In the inflated ones they are moved down to clear the cortex. Custom meshes are
+    used as they are, in whatever space their coordinates are in.
     """
     from .data import get_surface_paths, _get_bmesh_extra_paths
     from .utils import load_gii2pv
@@ -484,25 +478,18 @@ def make_outline_mesh(mesh, line_width):
     return make_cortical_mesh(grown, f[keep], np.zeros(len(v)))
 
 
-# the contacts of the last region sets, as they take a few seconds for a large atlas
+# contacts of the last region sets (a few seconds for a large atlas)
 _CONTACT_CACHE = OrderedDict()
 _CONTACT_CACHE_LIMIT = 16
 
 
 def find_region_contacts(meshes, contact=0.1, min_length=4.0):
     """
-    Where a set of region meshes touch each other, for drawing outlines between them.
+    where region meshes touch, for drawing outlines. regions sharing wall faces form a structure
+    with one outer surface; separate structures get a line where they come within `contact` mm.
 
-    Regions meshed together share their wall faces exactly, and such regions form a structure
-    (e.g. the lobules of the cerebellum). A structure gets one outer surface, made of the faces
-    that are not walls, and its borders are where a wall meets that surface. Structures that touch
-    without sharing faces (regions meshed apart) get a line where they come within `contact` mm
-    of each other, leaving out pieces shorter than `min_length` mm.
-
-    Returns a dict with 'surfaces' (one closed outer surface per structure), 'neighbours'
-    (per structure, the nearby other structures merged into one mesh, or None), 'distances'
-    (per structure, each point's signed distance to the nearest other structure, measured
-    up to about 3 mm away, inf beyond) and 'lines' (the borders as line segments, or None).
+    returns a dict with 'surfaces' (per structure), 'neighbours' (nearby structures merged, or None),
+    'distances' (per point, to the nearest other structure, inf beyond ~3 mm) and 'lines' (or None).
     """
     key = tuple(id(m) for m in meshes) + (contact, min_length)
     if key in _CONTACT_CACHE:
@@ -512,8 +499,7 @@ def find_region_contacts(meshes, contact=0.1, min_length=4.0):
     meshes_tri = [m if m.is_all_triangles else m.triangulate() for m in meshes]
     faces = [m.faces.reshape(-1, 4)[:, 1:] for m in meshes_tri]
 
-    # wall faces: the ones another region has too (same face centre). the face itself is one
-    # of the two nearest, the other one tells which region shares it
+    # wall faces: another region has a face with the same centre
     centres = [np.asarray(m.cell_centers().points) for m in meshes_tri]
     owner = np.repeat(np.arange(len(meshes)), [len(c) for c in centres])
     all_centres = np.vstack(centres)
@@ -560,8 +546,7 @@ def find_region_contacts(meshes, contact=0.1, min_length=4.0):
         index = np.unique(np.sort(index.reshape(-1, 2), axis=1), axis=0)
         lines.append(pv.PolyData(points, lines=np.c_[np.full(len(index), 2), index].ravel()))
 
-    # between structures: how close each comes to the others, and a line where they touch,
-    # drawn on the first one. distances only near each neighbour, the rest stays at inf
+    # between structures: distances near each neighbour, and a line where they touch
     bounds = [np.array(s.bounds) for s in surfaces]
     neighbours, distances, functions, trees = [], [], {}, {}
     for i, surface in enumerate(surfaces):
@@ -575,7 +560,7 @@ def find_region_contacts(meshes, contact=0.1, min_length=4.0):
             close = np.flatnonzero(np.all((points >= b[::2] - 3) & (points <= b[1::2] + 3), axis=1))
             if len(close) == 0:
                 continue
-            # only the points with one of its vertices within 3 mm (+1 for the edge length)
+            # points with a vertex of the other within 3 mm (+1 for the edge length)
             if j not in trees:
                 trees[j] = cKDTree(np.asarray(surfaces[j].points))
             close = close[np.isfinite(trees[j].query(points[close], distance_upper_bound=4)[0])]
@@ -610,25 +595,21 @@ def find_region_contacts(meshes, contact=0.1, min_length=4.0):
 
     result = {'surfaces': surfaces, 'neighbours': neighbours, 'distances': distances,
               'lines': pv.merge(lines).clean() if lines else None}
-    _CONTACT_CACHE[key] = (meshes, result)  # the meshes are kept so that their ids stay unique
+    _CONTACT_CACHE[key] = (meshes, result)  # keep the meshes so their ids stay unique
     if len(_CONTACT_CACHE) > _CONTACT_CACHE_LIMIT:
         _CONTACT_CACHE.popitem(last=False)
     return result
 
 
 def make_structure_outline(contacts, index, line_width):
-    """
-    Outline mesh (see `make_outline_mesh`) of structure `index` of `find_region_contacts`,
-    without the faces that end up inside a neighbouring structure.
-    """
+    """outline mesh of structure `index` of `find_region_contacts`, without the faces inside a neighbour."""
     shell = make_outline_mesh(contacts['surfaces'][index], line_width)
-    # grown along the normals, so only points closer than line_width can end up inside a
-    # neighbour (the outline keeps the surface's points in order)
+    # only points closer than line_width to a neighbour can end up inside it
     candidate = np.flatnonzero(contacts['distances'][index] <= line_width)
     if len(candidate) == 0:
         return shell
 
-    # the distance function takes a while to set up, so it is kept with the contacts
+    # the distance function is slow to set up, keep it with the contacts
     functions = contacts.setdefault('functions', {})
     if index not in functions:
         function = vtkImplicitPolyDataDistance()
@@ -675,14 +656,40 @@ def find_visible_points(mesh, points, view_pos, cell=1.0, depth=8.0):
     return points @ view_pos > front[cells[len(surface):]] - depth
 
 
+def _flipped_faces(faces):
+    """mask of the faces wound against most of the faces they connect to over edges with two faces."""
+    n = len(faces)
+    edges = np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]])
+    face_id = np.tile(np.arange(n), 3)
+    _, inv, count = np.unique(np.sort(edges, axis=1), axis=0, return_inverse=True, return_counts=True)
+    inv = inv.ravel()
+    order = np.argsort(inv, kind='stable')
+    first = np.searchsorted(inv[order], np.flatnonzero(count == 2))
+    a, b = order[first], order[first + 1]
+    # two faces agree if they run their shared edge in opposite directions
+    agree = edges[a, 0] == edges[b, 1]
+    # every face as it is (i) and flipped (i + n): agreeing faces link like with like, the others crosswise
+    fa, fb = face_id[a], face_id[b]
+    rows = np.r_[fa, fa + n]
+    cols = np.r_[np.where(agree, fb, fb + n), np.where(agree, fb + n, fb)]
+    graph = sp.coo_matrix((np.ones(len(rows)), (rows, cols)), shape=(2 * n, 2 * n))
+    label = connected_components(graph, directed=False)[1]
+    # keep the winding that most faces of a part have
+    votes = np.bincount(label[:n], minlength=2 * n)
+    return votes[label[:n]] < votes[label[n:]]
+
+
 def _orient_outward(mesh):
-    """
-    a closed mesh with point normals that point out. its faces are first made consistent,
-    then flipped if the enclosed volume is negative: vtk's automatic orientation can turn
-    a mesh inside out.
-    """
+    """closed mesh with consistent faces and outward point normals (vtk's auto-orient can turn it inside out)."""
     mesh = mesh.compute_normals(consistent_normals=True, auto_orient_normals=False, split_vertices=False)
     points, faces = np.array(mesh.points), mesh.faces.reshape(-1, 4)[:, 1:]
+    # vtk can leave patches flipped next to edges with more than two faces
+    flip = _flipped_faces(faces)
+    if flip.any():
+        faces = faces.copy()
+        faces[flip] = faces[flip][:, ::-1]
+        mesh = pv.PolyData(points, faces=np.column_stack([np.full(len(faces), 3), faces]).ravel())
+        mesh = mesh.compute_normals(consistent_normals=False, split_vertices=False)
     signed = np.einsum('ij,ij->i', points[faces[:, 0]], np.cross(points[faces[:, 1]], points[faces[:, 2]]))
     if signed.sum() < 0:
         mesh = pv.PolyData(points, faces=np.column_stack([np.full(len(faces), 3), faces[:, ::-1]]).ravel())

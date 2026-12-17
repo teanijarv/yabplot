@@ -246,10 +246,7 @@ def qc_custom_cortical_atlas(atlas_dir, atlasname='atlas'):
 ### SUBCORTICAL
 
 def _local_thickness(inside):
-    """
-    half-thickness (voxels) at each point of a region: the radius of the largest ball that
-    fits inside the region and holds the point. 0 outside the region.
-    """
+    """half-thickness (voxels) at each point: radius of the largest ball inside the region that holds it."""
     depth = ndimage.distance_transform_edt(inside)
     thickness = np.zeros(inside.shape)
     for r in range(1, int(depth.max()) + 1):
@@ -267,11 +264,7 @@ def _region_mesh(mask, affine, blur=1.0, smooth_i=30, smooth_f=0.5):
     the plain mask would split into separate dots. laplacian smoothing then
     removes the facets left by marching cubes, and the volume is restored.
 
-    a blur wider than 1 voxel is used only where the region is thick: a wide blur
-    shortens thin tails and ends, so parts up to 1.5 voxels in half-thickness keep a
-    blur of 1, parts from 3 voxels get the full blur, and the surface moves smoothly
-    between the two in between. thin parts that reach away from the thick body (tails)
-    keep at least their 1-voxel surface, also where they join the body.
+    a blur over 1 is used only where the region is thick, so thin tails keep their length.
     """
     pad = 2 + int(np.ceil(4 * blur))
     idx = np.argwhere(mask)
@@ -300,17 +293,14 @@ def _region_mesh(mask, affine, blur=1.0, smooth_i=30, smooth_f=0.5):
     if blur > 1:
         inside = field > 0
         thickness = _local_thickness(inside)
-        # weight of the wide blur, by half-thickness (1.5 to 3 voxels), carried a little
-        # outside the region and softened, so bumps next to a thick body count as thick
+        # wide blur where the half-thickness is over 1.5 voxels, fully from 3
         spread = ndimage.gaussian_filter(ndimage.grey_dilation(thickness, size=5), 1.0)
         weight = np.clip((ndimage.gaussian_filter(spread, 1.5) - 1.5) / 1.5, 0, 1)
-        # both blurred fields scaled so their surfaces sit at 1, then mixed
+        # scale both so their surfaces sit at 1, then mix
         fine, wide = ndimage.gaussian_filter(field, 1.0), ndimage.gaussian_filter(field, blur)
         fine, wide = fine / volume_level(fine), wide / volume_level(wide)
         field = (1 - weight) * fine + weight * wide
-        # tails: thin parts still thin further than 2 blur widths from the thick body. they
-        # keep at least their 1-voxel surface, also at the neck, which the wide blur near
-        # the body would pinch off. thin rims right next to the body are not tails
+        # tails (thin parts reaching away from the thick body) keep at least their blur-1 surface
         thick = thickness >= 3
         if thick.any():
             away = ndimage.distance_transform_edt(~thick)
@@ -321,7 +311,7 @@ def _region_mesh(mask, affine, blur=1.0, smooth_i=30, smooth_f=0.5):
                 keep = ndimage.gaussian_filter(reach.astype(float), 1.0)
                 field = field + keep * np.maximum(fine - field, 0)
         mesh = surface(field, volume_level(field))
-        # the mix can leave specks off thin parts: extra pieces under 1% of the region go
+        # drop specks the mix can leave (extra pieces under 1% of the region)
         n_parts = ndimage.label(sub, np.ones((3, 3, 3)))[1]
         bodies = list(mesh.split_bodies().as_polydata_blocks())
         if len(bodies) > n_parts:
@@ -360,14 +350,7 @@ def _taubin(points, neighbours, move, n_iter, lam=0.5, mu=-0.53):
 
 
 def _smooth_network(points, faces, labels, n_iter):
-    """
-    smooths a surface network whose faces carry the two labels they separate.
-
-    the curves where the label pair changes (the borders seen from outside, and the lines
-    where three walls meet) are smoothed along themselves first, with their junctions fixed.
-    then the rest is smoothed with the curves fixed. every region uses the same points, so
-    the walls stay shared.
-    """
+    """smooths a mesh of shared walls: first the border curves along themselves, then the rest with the curves fixed."""
     n = len(points)
     pair_id = np.unique(np.sort(labels, axis=1), axis=0, return_inverse=True)[1].ravel()
     edges = np.sort(np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]]), axis=1)
@@ -395,16 +378,10 @@ def _smooth_network(points, faces, labels, n_iter):
 
 def _group_meshes(data, affine, ids, step=0.5, sigma=1.5, smooth_i=100, blur=1.0, outline_smooth=(30, 0.5)):
     """
-    {id: mesh} for regions that are parts of one structure, meshed together.
+    {id: mesh} for the parts of one structure, meshed together so neighbours share their walls.
 
-    the structure's outline is meshed first, like a single region, so it is as smooth as
-    the other meshes. the space inside it, sampled on a fine grid (`step` mm), is then cut
-    into the regions: each point goes to the region it is deepest in or nearest to, using
-    distance maps blurred by `sigma` voxels, which are shifted until each region has its
-    own volume. vtk's surface nets mesh all regions at once, so neighbours share their
-    wall faces exactly, and the borders are smoothed along themselves. the outer surface
-    is then put back on the outline, which the grid would leave in terraces on shallow slopes.
-    outline_smooth is (smooth_i, smooth_f) for the outline, as for single regions.
+    the outline is meshed like a single region, its inside is split between the regions on a
+    fine grid (`step` mm, blurred distance maps) and meshed with vtk's surface nets.
     """
     from vtkmodules.util.numpy_support import numpy_to_vtk
     from vtkmodules.vtkCommonCore import VTK_INT
@@ -418,13 +395,12 @@ def _group_meshes(data, affine, ids, step=0.5, sigma=1.5, smooth_i=100, blur=1.0
     union = np.isin(data, ids)
     shape = _orient_outward(_region_mesh(union.astype(np.uint8), affine, blur, *outline_smooth))
 
-    # fine grid around the structure, with the signed distance to its outline (mm, + inside)
+    # fine grid with the signed distance to the outline (mm, + inside)
     lo, hi = np.array(shape.bounds[::2]) - 2, np.array(shape.bounds[1::2]) + 2
     dims = np.ceil((hi - lo) / step).astype(int) + 1
     grid = pv.ImageData(dimensions=dims, spacing=(step,) * 3, origin=lo)
     inside = -np.asarray(grid.compute_implicit_distance(shape)['implicit_distance'])
-    # move the outline so the inside has the structure's voxel volume (sampling it on the
-    # grid and cutting it into regions each lose a little; +2.5% for the cut)
+    # move the outline so the inside keeps the voxel volume (+2.5% for what the cut loses)
     target = 1.025 * union.sum() * abs(np.linalg.det(affine[:3, :3]))
     low, high = -2.0, 2.0
     for _ in range(20):
@@ -436,7 +412,7 @@ def _group_meshes(data, affine, ids, step=0.5, sigma=1.5, smooth_i=100, blur=1.0
     offset = (low + high) / 2
     inside = inside + offset
 
-    # each region's signed distance (voxels, + inside), blurred, sampled at the grid points
+    # each region's blurred signed distance (voxels, + inside) at the grid points
     nz = np.argwhere(union)
     a, b = np.maximum(nz.min(0) - 6, 0), np.minimum(nz.max(0) + 7, data.shape)
     sub = data[a[0]:b[0], a[1]:b[1], a[2]:b[2]]
@@ -449,8 +425,7 @@ def _group_meshes(data, affine, ids, step=0.5, sigma=1.5, smooth_i=100, blur=1.0
                                                  voxels, order=1, mode='nearest'))
     territory = np.stack(territory)
 
-    # shift each region's map until its share of the inside matches its voxel volume, so
-    # the blur smooths the borders without large regions taking over small ones
+    # shift the maps so each region gets its own volume and large ones don't take over small ones
     if len(ids) > 1:
         counts = np.array([(sub == k).sum() for k in ids], float)
         target = counts / counts.sum() * (inside > 0).sum()
@@ -487,8 +462,7 @@ def _group_meshes(data, affine, ids, step=0.5, sigma=1.5, smooth_i=100, blur=1.0
         net = pv.PolyData(_smooth_network(np.asarray(net.points), net.faces.reshape(-1, 4)[:, 1:],
                                           pairs, smooth_i), faces=net.faces)
 
-    # the outer surface back on the outline (moved by the volume offset). only short moves:
-    # a far closest point lies across a crevice, on another part of the outline
+    # outer surface back on the outline, only short moves (a far one is across a crevice)
     outer = np.unique(net.faces.reshape(-1, 4)[(pairs == 0).any(1)][:, 1:])
     points = np.asarray(net.points).copy()
     cells, closest = shape.find_closest_cell(points[outer], return_closest_point=True)
@@ -501,9 +475,9 @@ def _group_meshes(data, affine, ids, step=0.5, sigma=1.5, smooth_i=100, blur=1.0
     meshes = {}
     net_faces = net.faces.reshape(-1, 4)
     for k in ids:
-        # copies of the points: a view would point into a mesh that is freed when replaced
+        # copy the points, a view into a freed mesh can segfault
         part = pv.PolyData(np.array(net.points), faces=net_faces[(pairs == k).any(1)].ravel())
-        # twice: the first pass can leave faces that collapsed to lines or points
+        # twice, the first pass can leave collapsed faces
         for _ in range(2):
             part = pv.PolyData(np.array(part.points), faces=part.faces).clean()
         if part.n_cells:
@@ -512,10 +486,7 @@ def _group_meshes(data, affine, ids, step=0.5, sigma=1.5, smooth_i=100, blur=1.0
 
 
 def _save_compact(mesh, path):
-    """
-    saves a region mesh at about half the size: float32 points (well under a micrometre off),
-    32-bit face indices and point normals only. plots compute anything else they need.
-    """
+    """saves a region mesh at about half the size: float32 points, 32-bit faces, point normals only."""
     mesh = mesh.copy()
     mesh.cell_data.clear()
     mesh.points = np.asarray(mesh.points, dtype=np.float32)
@@ -555,18 +526,14 @@ def build_subcortical_atlas(nii_path, labels_dict, out_dir, include_list=None, e
     blur : float, optional
         width (sigma, in voxels) of the gaussian blur applied to each region's mask
         before meshing. default is 1.0; 0 meshes the voxels as they are. a wider blur
-        smooths irregular labels (e.g. from a single brain's segmentation) but is used only
-        where a region is thick, so thin tails and ends keep their length. also used for
-        the outline of each group.
+        smooths irregular labels but is used only where a region is thick, so thin tails
+        keep their length.
     groups : dict or list of lists, optional
-        regions that are parts of one structure (e.g. the nuclei of the thalamus), as lists
-        of region names, optionally keyed by a group name. the regions of a group are meshed
-        together: the structure's outline is as smooth as a single region's, and neighbouring
-        regions share their walls exactly, without gaps or overlaps. plots then draw one
-        outline around the structure and a line between its regions. meshing separately
-        smooths each region on its own, so touching regions can overlap or leave gaps.
-        regions that are not in a group are meshed on their own. a region's mesh is open
-        where three regions meet. needs vtk 9.3 or newer. default is None (all separate).
+        lists of region names that are parts of one structure (e.g. the thalamic nuclei),
+        optionally keyed by a group name. they are meshed together, so neighbours share their
+        walls without gaps or overlaps, and plots draw one outline around the structure.
+        a region's mesh is open where three regions meet. needs vtk 9.3 or newer.
+        default is None (each region on its own).
 
     raises
     ------

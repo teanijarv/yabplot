@@ -72,8 +72,7 @@ def get_available_resources(category=None):
         
     return all_resources
 
-# files of a brain mesh resource that are not the cortex: the cerebellum and brainstem of the
-# *_cb meshes. get_surface_paths skips them, load_bmesh adds them for display.
+# non-cortex files of a brain mesh (*_cb), skipped by get_surface_paths
 BMESH_EXTRA_PREFIXES = ('cerebellum_brainstem',)
 
 
@@ -82,9 +81,7 @@ def get_surface_paths(name, category):
     Fetches and returns the paths to the Left and Right hemisphere files 
     for a given surface resource (meshes or labels).
 
-    For a brain mesh these are the cortex files only, also for the meshes that come
-    with the cerebellum and brainstem (``*_cb``), so per-vertex data always matches
-    the fs_LR 32k cortex. `yabplot.mesh.load_bmesh` adds the other parts.
+    For a brain mesh these are the cortex files only, also for ``*_cb`` meshes.
     
     Parameters
     ----------
@@ -112,7 +109,7 @@ def get_surface_paths(name, category):
         # Ignore hidden folders like .git or __MACOSX
         dirs[:] = [d for d in dirs if not d.startswith(('.', '__'))]
         for file in files:
-            # Ignore hidden files and the parts of a brain mesh that are not the cortex
+            # Ignore hidden files and non-cortex parts
             if file.startswith('.') or file.startswith(BMESH_EXTRA_PREFIXES):
                 continue
             
@@ -128,11 +125,7 @@ def get_surface_paths(name, category):
     return lh_path, rh_path
 
 def _get_bmesh_extra_paths(name):
-    """
-    Internal: paths of the parts of a standard brain mesh besides the cortex (the
-    cerebellum and brainstem of the ``*_cb`` meshes), as {'L': [...], 'R': [...]}.
-    Both lists are empty for the cortex-only meshes.
-    """
+    """Internal: {'L': [...], 'R': [...]} paths of a brain mesh's non-cortex parts (empty unless *_cb)."""
     directory = _resolve_resource_path(name, 'bmesh')
     paths = {'L': [], 'R': []}
     for root, dirs, files in os.walk(directory):

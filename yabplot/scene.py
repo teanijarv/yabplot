@@ -291,7 +291,6 @@ def add_outline_to_view(plotter, mesh, line_width, depth_offset=0, culling='fron
 
     With a depth_offset (about 200 per mm) the outline is drawn as if it was further away. This way
     tubes that run close to each other get one common outline instead of one each.
-    border_width (lines between touching regions) is not used here: there are no neighbours.
     """
     actor = plotter.add_mesh(make_outline_mesh(mesh, line_width), culling=culling, reset_camera=False, **kwargs)
     actor.mapper.SetResolveCoincidentTopologyToPolygonOffset()
@@ -303,14 +302,9 @@ def add_outline_to_view(plotter, mesh, line_width, depth_offset=0, culling='fron
 def add_region_outlines_to_view(plotter, meshes, line_width, border_width=None, depth_offset=-60,
                                 **kwargs):
     """
-    Adds outlines to regions that can touch each other (see `find_region_contacts`): one
-    outline around each structure, cut where it would show inside a neighbour, and a line
-    along the borders between regions. Returns the added actors.
-
-    The widths (in mm, border_width by default 0.6 times line_width) are for a view 200 mm
-    high, about a whole brain, and are scaled with the view, so the lines look as thick when
-    a few small regions fill it. Call it after the camera is set. The borders are drawn as if
-    they were depth_offset closer (about 200 per mm), so the surface does not cover them.
+    Adds one outline around each structure and a line along the borders between its regions.
+    Widths are in mm for a view of the whole brain and scale with the view, so call it after
+    the camera is set. Returns the added actors.
     """
     contacts = find_region_contacts(meshes)
     scale = 2 * plotter.camera.parallel_scale / 200

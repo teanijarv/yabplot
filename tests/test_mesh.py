@@ -70,3 +70,13 @@ def test_find_region_contacts_separate_meshes():
     shell = make_structure_outline(contacts, 0, 1.0)
     inside = np.linalg.norm(shell.points[np.unique(shell.faces.reshape(-1, 4)[:, 1:])] - (18, 0, 0), axis=1) < 10
     assert not inside.any()
+
+
+def test_flipped_faces():
+    """A patch of faces wound the other way is found, and a clean mesh has none."""
+    from yabplot.mesh import _flipped_faces
+    faces = pv.Sphere().triangulate().faces.reshape(-1, 4)[:, 1:].copy()
+    assert not _flipped_faces(faces).any()
+    patch = np.arange(10)
+    faces[patch] = faces[patch][:, ::-1]
+    assert set(np.flatnonzero(_flipped_faces(faces))) == set(patch)

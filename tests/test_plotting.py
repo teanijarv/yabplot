@@ -48,6 +48,19 @@ def test_plot_cortical():
     """Smoke test: verify that plot_cortical renders with standard atlas and a named nan_color."""
     yab.plot_cortical(atlas='aparc', nan_color='lightgray', display_type='matplotlib')
 
+def test_plot_cortical_pandas():
+    """Verify that plot_cortical takes a pandas Series like a dict."""
+    import pandas as pd
+    yab.plot_cortical(data=pd.Series({'L_precuneus': 1.0}), atlas='aparc', views=['left_lateral'])
+
+def test_clear_cache_contacts():
+    """Verify that clear_cache also empties the outline contact cache."""
+    from yabplot.mesh import _CONTACT_CACHE
+    yab.plot_subcortical(atlas='aseg', style='toon', views=['left_lateral'])
+    assert len(_CONTACT_CACHE) > 0
+    yab.clear_cache()
+    assert len(_CONTACT_CACHE) == 0
+
 def test_plot_cortical_contours():
     """Verify that contours are drawn for the selected regions and a wrong-sized mask is rejected."""
     regions = yab.get_atlas_regions('aparc', 'cortical')
@@ -404,3 +417,17 @@ def test_mesh_cache_separates_custom_atlases(tmp_path):
     a = _retrieve_static_mesh('subcortical', paths[0])
     b = _retrieve_static_mesh('subcortical', paths[1])
     assert a.n_points != b.n_points
+
+
+@pytest.mark.parametrize("name, expected", [
+    ("Left-Thalamus", (True, False)),
+    ("Thal_IL_R", (False, True)),
+    ("ctx-lh-bankssts", (True, False)),
+    ("R-Pu.l", (False, True)),          # right lateral pulvinar, not both sides
+    ("HIP-head-l-rh", (False, True)),
+    ("Vermis_IX", (False, False)),
+])
+def test_get_side_tokens(name, expected):
+    """Verify that a side word at the start or end of a name decides its hemisphere."""
+    from yabplot.plotting import _get_side_tokens
+    assert _get_side_tokens(name) == expected

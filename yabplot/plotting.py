@@ -26,7 +26,7 @@ from .utils import (
 from .mesh import (
     map_values_to_surface, get_puzzle_pieces, apply_internal_blur,
     apply_dilation, get_smooth_mask, lines_from_streamlines,
-    make_cortical_mesh, load_bmesh, extract_polydata, get_region_boundaries
+    make_cortical_mesh, load_bmesh, extract_polydata, get_region_boundaries, _CONTACT_CACHE
 )
 
 from .scene import (
@@ -142,11 +142,7 @@ def _render_cortical_views(lh_v, lh_f, lh_vals, rh_v, rh_f, rh_vals, is_cat,
                            style, zoom, proc_vertices, display_type, export_path,
                            lut_colors=None, max_id=None,
                            contour_layers=None, outline=None, extra_meshes=None):
-    """Internal helper to render cortical data.
-
-    extra_meshes: {'L': mesh, 'R': mesh} of other parts (a *_cb mesh's cerebellum and
-    brainstem), drawn without data in nan_color.
-    """
+    """Internal helper to render cortical data. extra_meshes ({'L', 'R'}) are drawn in nan_color."""
     extra_meshes = extra_meshes or {}
 
     # setup colors and vminmax
@@ -284,9 +280,9 @@ def plot_cortical(data=None, atlas=None, custom_atlas_path=None, ax=None, cbar_k
 
     Parameters
     ----------
-    data : dict, list, numpy.ndarray, optional
+    data : dict, list, numpy.ndarray, pandas.Series, pandas.DataFrame, optional
         Data to map onto the cortex.
-        If dict: Keys must match region names in the atlas (see `yabplot.get_atlas_regions`).
+        If dict/pd.Series/pd.DataFrame: Keys must match region names in the atlas (see `yabplot.get_atlas_regions`).
         If array/list: Must match the exact length and order of the atlas regions.
         If None: The atlas is plotted with categorical colors (one color per region).
     atlas : str, optional
@@ -368,8 +364,10 @@ def plot_cortical(data=None, atlas=None, custom_atlas_path=None, ax=None, cbar_k
     if atlas is None and custom_atlas_path is None:
         atlas = 'aparc'
     is_cat = (data is None)
+    if isinstance(data, (pd.Series, pd.DataFrame)):
+        data = prep_data(data, None, atlas, 'cortical')
 
-    # load brain mesh: the cortex gets the data, any other parts (*_cb) are drawn without
+    # load brain mesh, and the cerebellum and brainstem of a *_cb mesh
     b_lh_path, b_rh_path = get_surface_paths(bmesh, 'bmesh')
     lh_v, lh_f = load_gii(b_lh_path)
     rh_v, rh_f = load_gii(b_rh_path)
@@ -653,12 +651,9 @@ def plot_subcortical(data=None, atlas=None, custom_atlas_path=None, ax=None, cba
         drawn for the 2D-looking styles ('flat', 'toon' and 'sketch') and left out for the others.
         Use True or False to choose, or a dict to change its look, e.g.
         ``{'color': 'gray', 'line_width': 1.0, 'border_width': 0.5}`` (default black, 0.6 and
-        0.6 times `line_width`). The widths are in mm for a view of the whole brain and are scaled
-        with the view, so they look the same when the regions fill it (e.g. with ``bmesh=None``).
-        Regions meshed together, with shared walls, get one outline around them all and exact
-        lines between them. Regions made transparent with `nan_alpha` get no outline. With
-        `plot_regions_separately`, each region gets its own outline (width in mm, not scaled), and
-        the 'flat' style has none by default.
+        0.6 times `line_width`). Widths are in mm for a view of the whole brain and scale with the
+        view. Regions made transparent with `nan_alpha` get no outline. With
+        `plot_regions_separately`, each region gets its own outline, and 'flat' has none by default.
     bmesh_style : {'default', 'glass'}, optional
         Look of the context brain. 'default' has the same transparency everywhere, 'glass' is clear
         in the middle and darker towards the edges, so it covers less of the data.
@@ -883,7 +878,7 @@ def plot_subcortical(data=None, atlas=None, custom_atlas_path=None, ax=None, cba
                  scalar_bar_mapper = actor.mapper
 
         set_camera(plotter, cfg, zoom=zoom)
-        # after the camera, as the line width follows the size of the view
+        # after the camera, the line width follows the view size
         if outlined:
             add_region_outlines_to_view(plotter, outlined, **outline_kwargs)
         plotter.hide_axes()
@@ -912,15 +907,19 @@ def clear_cache():
     """manually clears the global geometry cache to free ram."""
     global _STATIC_CACHE
     _STATIC_CACHE.clear()
+    _CONTACT_CACHE.clear()
     gc.collect()
     print("geometry cache cleared.")
 
 def _get_side_tokens(name):
     """pre-calculates side identity for a given mesh name."""
-    tokens = set(re.split(r'[^a-z0-9]+', name.lower()))
-    is_left = any(x in tokens for x in ['left', 'l', 'lh'])
-    is_right = any(x in tokens for x in ['right', 'r', 'rh'])
-    return is_left, is_right
+    tokens = [t for t in re.split(r'[^a-z0-9]+', name.lower()) if t]
+    left, right = {'left', 'l', 'lh'}, {'right', 'r', 'rh'}
+    # a side word at the start or end wins (R-Pu.l is the right lateral pulvinar)
+    for t in tokens[:1] + tokens[-1:]:
+        if t in left or t in right:
+            return t in left, t in right
+    return bool(left & set(tokens)), bool(right & set(tokens))
 
 def _retrieve_static_mesh(category, fpath, **kwargs):
     """retrieves a mesh from lru cache or loads from disk."""
@@ -1530,7 +1529,7 @@ def plot_connectome(matrix=None, atlas=None, custom_atlas_path=None, ax=None, cb
         elif atlas in resources.get('subcortical', []): category = 'subcortical'
         else: raise ValueError(f"atlas '{atlas}' not found in registry.")
 
-    # load visual context brain (with the cerebellum and brainstem of a *_cb mesh)
+    # load visual context brain
     bmesh = load_bmesh(bmesh_type) if bmesh_type else {}
 
     # compute spatial centers

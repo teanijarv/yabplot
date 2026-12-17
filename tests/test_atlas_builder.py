@@ -182,19 +182,30 @@ def test_build_subcortical_atlas_wide_blur_keeps_thin_tail(tmp_path):
     assert len(mesh.split_bodies()) == 1
 
 
-def test_build_subcortical_atlas_group_meshes_face_out(tmp_path):
-    """Verify that grouped meshes enclose a positive volume (faces oriented outward)."""
-    data = np.zeros((30, 30, 30))
-    data[8:22, 8:22, 8:15], data[8:22, 8:22, 15:22] = 1, 2
+@pytest.mark.parametrize("shape", ["boxes", "ellipsoids"])
+def test_build_subcortical_atlas_group_meshes_face_out(tmp_path, shape):
+    """Verify that grouped meshes enclose a positive volume, with no patch of faces flipped."""
+    from yabplot.mesh import _flipped_faces
+    if shape == "boxes":
+        data = np.zeros((30, 30, 30))
+        data[8:22, 8:22, 8:15], data[8:22, 8:22, 15:22] = 1, 2
+    else:
+        # two touching ellipsoids, where vtk's orientation left a flipped patch
+        i, j, k = np.indices((60, 60, 60)) - 30
+        data = np.zeros((60, 60, 60))
+        data[((i + 6) / 10) ** 2 + (j / 7) ** 2 + (k / 7) ** 2 < 1] = 1
+        data[((i - 6) / 10) ** 2 + (j / 7) ** 2 + (k / 7) ** 2 < 1] = 2
     nii_path = str(tmp_path / "groups.nii.gz")
     nib.save(nib.Nifti1Image(data, np.eye(4)), nii_path)
     out_dir = str(tmp_path / "out")
 
     build_subcortical_atlas(nii_path, {1: "lower", 2: "upper"}, out_dir,
-                            groups=[["lower", "upper"]], blur=2.0)
+                            groups=[["lower", "upper"]], blur=2.0 if shape == "boxes" else 1.0)
 
-    for name in ("lower", "upper"):
+    for label, name in ((1, "lower"), (2, "upper")):
         mesh = pv.read(os.path.join(out_dir, f"{name}.vtk"))
         p, f = np.asarray(mesh.points), mesh.faces.reshape(-1, 4)[:, 1:]
         signed = np.einsum('ij,ij->i', p[f[:, 0]], np.cross(p[f[:, 1]], p[f[:, 2]])).sum() / 6
         assert signed > 0
+        assert not _flipped_faces(f).any()
+        assert abs(signed - (data == label).sum()) / (data == label).sum() < 0.1
