@@ -107,10 +107,11 @@ def get_view_configs(view_names):
     if view_names is None: return all_views
     return {k: all_views[k] for k in view_names if k in all_views}
 
-def prepare_plotter(ax, display_type, sel_views, layout, figsize):
+def prepare_plotter(ax, display_type, sel_views, layout, figsize, view_width=3.5):
     """
     consolidates the logic for setting up the matplotlib figure/axis
     and determining the optimal pyvista window size.
+    view_width: inches per view of an automatic matplotlib figure (wider leaves room for labels).
     """
     import matplotlib.pyplot as plt
 
@@ -163,7 +164,7 @@ def prepare_plotter(ax, display_type, sel_views, layout, figsize):
                 elif n_v <= 6: nr, nc = 2, 3
                 else: nr, nc = int(np.ceil(n_v/4)), 4
             # base unit: 3.5x3 inches per subplot
-            fig_w, fig_h = nc * 3.5, nr * 3.0
+            fig_w, fig_h = nc * view_width, nr * 3.0
             figsize_px = (int(fig_w * 200), int(fig_h * 200))
 
         # use 150 dpi for manageable notebook display size
@@ -357,10 +358,20 @@ def add_colorbars(plotter, mappers, titles, nrows, figsize):
             title_font_size=7, label_font_size=7, n_labels=3, fmt="%g"
         )
 
-def finalize_plot(plotter, export_path, display_type, ax=None, cbar_info=None, cbar_kwargs=None):
+def finalize_plot(plotter, export_path, display_type, ax=None, cbar_info=None, cbar_kwargs=None,
+                  labels=None):
     """
     finalizes the plot by rendering, saving, and returning the requested object.
+    labels: the region labels from labels.start_labels, written on the figure (matplotlib) or shown
+    on a click (interactive and object).
     """
+    from .labels import find_label_anchors, draw_labels, enable_click_names
+
+    if labels and display_type in ('interactive', 'object'):
+        enable_click_names(plotter, labels)
+    elif labels and display_type == 'pyvista':
+        warnings.warn("labels are not drawn with display_type='pyvista'. Use 'matplotlib' to write "
+                      "them on the figure, or 'interactive' to see a region's name on a click.")
 
     # matplotlib mode: returns (fig, ax) or just ax
     if display_type == 'matplotlib':
@@ -371,6 +382,7 @@ def finalize_plot(plotter, export_path, display_type, ax=None, cbar_info=None, c
         # take screenshot of the 3d scene
         plotter.render()
         img = plotter.screenshot(transparent_background=True, return_img=True, scale=5)
+        label_views = find_label_anchors(plotter, labels['views']) if labels and ax is not None else None
         plotter.close()
 
         # convert to matplotlib figure/axis
@@ -426,6 +438,17 @@ def finalize_plot(plotter, export_path, display_type, ax=None, cbar_info=None, c
                 if title:
                     cbar.set_label(title, fontsize=7)
                 cbar.ax.tick_params(labelsize=7)
+
+        # labels go on last, once the colorbars have taken their room from the axes
+        if label_views is not None and ret_fig is not None:
+            locator = ax.get_axes_locator()
+            if locator:
+                canvas = ret_fig.canvas
+                renderer = canvas.get_renderer() if hasattr(canvas, 'get_renderer') else ret_fig._get_renderer()
+                ax.apply_aspect(locator(ax, renderer))
+            else:
+                ax.apply_aspect()
+            draw_labels(ax, labels, label_views, scale=5)
 
         # save the full matplotlib figure if path provided
         if export_path and ret_fig is not None:

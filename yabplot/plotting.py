@@ -10,6 +10,7 @@ import pyvista as pv
 import matplotlib.pyplot as plt
 from matplotlib.colors import ListedColormap, to_rgba, to_rgba_array
 from matplotlib.pyplot import get_cmap
+from scipy import ndimage
 from scipy.ndimage import gaussian_filter
 
 from .data import (
@@ -34,6 +35,8 @@ from .scene import (
     set_camera, finalize_plot, get_shading_preset, add_colorbars,
     add_shader, get_outline_kwargs, add_outline_to_view, add_region_outlines_to_view
 )
+
+from .labels import start_labels, add_label_mesh, label_view_width, region_ids_per_cell, labels_off
 
 
 def _build_contour_layers(contours, lh_v, lh_f, rh_v, rh_f,
@@ -140,8 +143,11 @@ def _render_cortical_views(lh_v, lh_f, lh_vals, rh_v, rh_f, rh_vals, is_cat,
                            views, layout, figsize, cmap, vminmax, nan_color,
                            style, zoom, proc_vertices, display_type, export_path,
                            lut_colors=None, max_id=None,
-                           contour_layers=None, outline=None, extra_meshes=None):
-    """Internal helper to render cortical data. extra_meshes ({'L', 'R'}) are drawn in nan_color."""
+                           contour_layers=None, outline=None, extra_meshes=None,
+                           labels=None, vertex_regions=None):
+    """Internal helper to render cortical data. extra_meshes ({'L', 'R'}) are drawn in nan_color.
+    labels: the region labels from start_labels, with vertex_regions {'L', 'R'}: the region index of
+    each vertex (-1 for none)."""
     extra_meshes = extra_meshes or {}
 
     # setup colors and vminmax
@@ -178,7 +184,8 @@ def _render_cortical_views(lh_v, lh_f, lh_vals, rh_v, rh_f, rh_vals, is_cat,
 
     # plotter setup
     sel_views = get_view_configs(views)
-    ax, display_type, figsize = prepare_plotter(ax, display_type, sel_views, layout, figsize)
+    ax, display_type, figsize = prepare_plotter(ax, display_type, sel_views, layout, figsize,
+                                                label_view_width(labels))
     plotter, ncols, nrows = setup_plotter(sel_views, layout, figsize, display_type)
     shading_params = get_shading_preset(style)
     outline_kwargs = get_outline_kwargs(outline, style)
@@ -232,6 +239,16 @@ def _render_cortical_views(lh_v, lh_f, lh_vals, rh_v, rh_f, rh_vals, is_cat,
             for e_mesh in view_extras:
                 add_outline_to_view(plotter, e_mesh, **outline_kwargs)
 
+        # which region each pixel shows, for the labels
+        if labels:
+            for v, f, side_key in [(lh_v, lh_f, 'L'), (rh_v, rh_f, 'R')]:
+                if cfg['side'] in [side_key, 'both']:
+                    ids = vertex_regions[side_key]
+                    add_label_mesh(labels, plotter.renderer, make_cortical_mesh(v, f, ids),
+                                   cell_regions=region_ids_per_cell(f, ids))
+            for e_mesh in view_extras:
+                add_label_mesh(labels, plotter.renderer, e_mesh)
+
         set_camera(plotter, cfg, zoom=zoom)
         plotter.hide_axes()
 
@@ -242,7 +259,8 @@ def _render_cortical_views(lh_v, lh_f, lh_vals, rh_v, rh_f, rh_vals, is_cat,
         else:
             cbar_info.append({'cmap': cmap, 'vminmax': [vmin, vmax]})
 
-    return finalize_plot(plotter, export_path, display_type, ax=ax, cbar_info=cbar_info, cbar_kwargs=cbar_kwargs)
+    return finalize_plot(plotter, export_path, display_type, ax=ax, cbar_info=cbar_info, cbar_kwargs=cbar_kwargs,
+                         labels=labels)
 
 
 def get_base_name(name):
@@ -265,7 +283,8 @@ def get_base_name(name):
 def plot_cortical(data=None, atlas=None, custom_atlas_path=None, ax=None, cbar_kwargs=None, views=None, layout=None,
                   bmesh='midthickness', figsize=None, cmap='coolwarm', vminmax=[None, None],
                   nan_color=(1.0, 1.0, 1.0), style='default', zoom=1.2, proc_vertices='sharp',
-                  display_type='matplotlib', export_path=None, contours=False, outline=None):
+                  display_type='matplotlib', export_path=None, contours=False, outline=None,
+                  labels=None, label_style='callouts', label_kwargs=None):
     """
     Visualize data on the cortical surface using a specified atlas.
 
@@ -341,6 +360,21 @@ def plot_cortical(data=None, atlas=None, custom_atlas_path=None, ax=None, cbar_k
         regions). By default it is drawn for the 2D-looking styles ('flat' and 'toon')
         and left out for the others. Use True or False to choose, or a dict to change its look,
         e.g. ``{'color': 'gray', 'line_width': 1.0}`` (width in mm, default is black and 0.6).
+    labels : bool, str, list, numpy.ndarray or dict, optional
+        Write region names on the figure. Default None (no labels). True labels every region that
+        shows in a view; a name, a list of names or a bool array (one value per region, in the order
+        of `yabplot.get_atlas_regions`) labels those; a dict ``{name: text}`` labels those with your
+        own text. A label goes on each view where its region is visible. With
+        display_type='interactive', a click on a region shows its name (and value) instead.
+    label_style : {'callouts', 'names', 'numbers'}, optional
+        'callouts' (default): the names beside the brain, each with a line to its region. In a
+        figure yabplot makes, the views get wider to make room. 'names': the names on the regions; a
+        name that would cover another is left out. 'numbers': a number on each region (its place in
+        `yabplot.get_atlas_regions`, from 1) and a key below the figure.
+    label_kwargs : dict, optional
+        Look of the labels: 'fontsize' (in points, default 5), 'color' (of the text, default black),
+        'halo' (outline around the text, default white, None for none), 'line_color' and
+        'line_width' (of the callout lines, default '#333333' and 0.4).
 
     Returns
     -------
@@ -390,12 +424,26 @@ def plot_cortical(data=None, atlas=None, custom_atlas_path=None, ax=None, cbar_k
             lut_ids, lut_names, n_lh
         )
 
+    # labels: the region of each vertex, in the order of get_atlas_regions
+    names = [lut_names[i] for i in lut_ids]
+    region_labels = start_labels(
+        labels, names, label_style, label_kwargs,
+        values=dict(zip(names, map_values_to_surface(data, lut_ids, lut_ids, lut_names)))
+        if data is not None else None)
+    vertex_regions = None
+    if region_labels:
+        id_to_index = np.full(max_id + 1, -1)
+        id_to_index[lut_ids] = np.arange(len(lut_ids))
+        inside = (tar_labels >= 0) & (tar_labels <= max_id)
+        index = np.where(inside, id_to_index[np.clip(tar_labels, 0, max_id)], -1)
+        vertex_regions = {'L': index[:len(lh_v)], 'R': index[len(lh_v):]}
+
     # render
     return _render_cortical_views(
         lh_v, lh_f, lh_vals_raw, rh_v, rh_f, rh_vals_raw, is_cat, ax, cbar_kwargs,
         views, layout, figsize, cmap, vminmax, nan_color, style,
         zoom, proc_vertices, display_type, export_path, lut_colors, max_id,
-        contour_layers, outline, extra_meshes
+        contour_layers, outline, extra_meshes, region_labels, vertex_regions
     )
 
 
@@ -404,7 +452,8 @@ def plot_cortical(data=None, atlas=None, custom_atlas_path=None, ax=None, cbar_k
 
 def plot_vertexwise(lh, rh, scalars='Data', ax=None, cbar_kwargs=None, views=None, layout=None, figsize=None,
                     cmap='coolwarm', vminmax=[None, None], nan_color=(1.0, 1.0, 1.0), style='default', zoom=1.2,
-                    display_type='matplotlib', export_path=None, lut=None, proc_vertices='sharp', outline=None):
+                    display_type='matplotlib', export_path=None, lut=None, proc_vertices='sharp', outline=None,
+                    labels=None, label_style='callouts', label_kwargs=None):
     """
     Visualize arbitrary per-vertex scalar data on a user-supplied brain mesh.
 
@@ -462,6 +511,21 @@ def plot_vertexwise(lh, rh, scalars='Data', ax=None, cbar_kwargs=None, views=Non
         styles ('flat' and 'toon') and left out for the others. Use True or False to choose,
         or a dict to change its look, e.g. ``{'color': 'gray', 'line_width': 1.0}`` (width in mm,
         default is black and 0.6).
+    labels : bool or dict, optional
+        Only with `lut`: write the label values on the figure. Default None (no labels). True writes
+        each label value (e.g. 1, 2) and a list of values writes those; a dict ``{value: text}``
+        names the values in it, e.g. ``{1: 'cluster 1', 2: 'cluster 2'}``. A label goes on each
+        view where its label is visible. With display_type='interactive', a click on a label shows
+        its text instead.
+    label_style : {'callouts', 'names', 'numbers'}, optional
+        'callouts' (default): the texts beside the brain, each with a line to its label. In a figure
+        yabplot makes, the views get wider to make room. 'names': the texts on the labels; one that
+        would cover another is left out. 'numbers': the label value on each label and a key below
+        the figure.
+    label_kwargs : dict, optional
+        Look of the labels: 'fontsize' (in points, default 5), 'color' (of the text, default black),
+        'halo' (outline around the text, default white, None for none), 'line_color' and
+        'line_width' (of the callout lines, default '#333333' and 0.4).
 
     Returns
     -------
@@ -506,11 +570,11 @@ def plot_vertexwise(lh, rh, scalars='Data', ax=None, cbar_kwargs=None, views=Non
     max_id = None
     if is_cat:
         # labels must be whole numbers (NaN is allowed and treated as background)
-        labels = np.concatenate([lh_vals_raw, rh_vals_raw])
-        labels = labels[~np.isnan(labels)]
-        if not np.all(labels == np.round(labels)):
+        label_values = np.concatenate([lh_vals_raw, rh_vals_raw])
+        label_values = label_values[~np.isnan(label_values)]
+        if not np.all(label_values == np.round(label_values)):
             raise ValueError("lut requires whole-number labels (e.g., 0, 1, 2) but data contains other values.")
-        max_label = int(labels.max()) if labels.size else 0
+        max_label = int(label_values.max()) if label_values.size else 0
         if isinstance(lut, str) and lut == 'auto':
             lut = generate_distinct_colors(max_label + 1, seed=42)
         if max_label >= len(lut):
@@ -524,12 +588,39 @@ def plot_vertexwise(lh, rh, scalars='Data', ax=None, cbar_kwargs=None, views=Non
         # edge processing works per label, so continuous data is plotted as is
         proc_vertices = None
 
+    # labels name the label values (0 is the background); their number is the value itself
+    region_labels, vertex_regions = None, None
+    if not labels_off(labels):
+        if not is_cat:
+            raise ValueError("labels needs a lut: they name the label values of categorical data.")
+        values = sorted({int(v) for v in label_values if v > 0})
+        if isinstance(labels, dict):
+            given = {int(k): str(t) for k, t in labels.items()}
+        elif isinstance(labels, (bool, np.bool_)):
+            given = {v: str(v) for v in values}
+        else:
+            given = {int(k): str(int(k)) for k in np.atleast_1d(labels)}
+        unknown = sorted(set(given) - set(values))
+        if unknown:
+            warnings.warn(f"labels: ignoring label values that are not in the data: {unknown}")
+        # a region per label value, named by its text when it has one
+        names = [given.get(v, str(v)) for v in values]
+        region_labels = start_labels(
+            [given[v] for v in values if v in given], names, label_style, label_kwargs,
+            numbers=dict(zip(names, values)))
+        lookup = np.full(max_label + 1, -1)
+        lookup[values] = np.arange(len(values))
+        vertex_regions = {}
+        for side, raw in (('L', lh_vals_raw), ('R', rh_vals_raw)):
+            raw = np.nan_to_num(np.asarray(raw, dtype=float), nan=0).astype(int)
+            vertex_regions[side] = np.where(raw > 0, lookup[np.clip(raw, 0, max_label)], -1)
+
     # render
     return _render_cortical_views(
         lh_v, lh_f, lh_vals_raw, rh_v, rh_f, rh_vals_raw, is_cat, ax, cbar_kwargs,
         views, layout, figsize, cmap, vminmax, nan_color, style,
         zoom, proc_vertices, display_type, export_path, lut_colors=lut, max_id=max_id,
-        outline=outline
+        outline=outline, labels=region_labels, vertex_regions=vertex_regions
     )
 
 
@@ -542,7 +633,8 @@ def plot_subcortical(data=None, atlas=None, custom_atlas_path=None, ax=None, cba
                      bmesh_alpha=0.15, bmesh_color='lightgray', zoom=1.2, display_type='matplotlib',
                      export_path=None, custom_atlas_proc=dict(smooth_i=15, smooth_f=0.6),
                      atlas_color_seed=42, plot_regions_separately=False,
-                     shared_hemisphere_colors=False, outline=None, bmesh_style='default'):
+                     shared_hemisphere_colors=False, outline=None, bmesh_style='default',
+                     labels=None, label_style='callouts', label_kwargs=None):
     """
     Visualize data on the subcortical structures using a specified atlas.
 
@@ -645,6 +737,22 @@ def plot_subcortical(data=None, atlas=None, custom_atlas_path=None, ax=None, cba
     bmesh_style : {'default', 'glass'}, optional
         Look of the context brain. 'default' has the same transparency everywhere, 'glass' is clear
         in the middle and darker towards the edges, so it covers less of the data.
+    labels : bool, str, list, numpy.ndarray or dict, optional
+        Write region names on the figure. Default None (no labels). True labels every region that
+        shows in a view; a name, a list of names or a bool array (one value per region, in the order
+        of `yabplot.get_atlas_regions`) labels those; a dict ``{name: text}`` labels those with your
+        own text. A label goes on each view where its region is visible. Regions made transparent
+        with `nan_alpha` get no label. Not used with `plot_regions_separately`. With
+        display_type='interactive', a click on a region shows its name (and value) instead.
+    label_style : {'callouts', 'names', 'numbers'}, optional
+        'callouts' (default): the names beside the brain, each with a line to its region. In a
+        figure yabplot makes, the views get wider to make room. 'names': the names on the regions; a
+        name that would cover another is left out. 'numbers': a number on each region (its place in
+        `yabplot.get_atlas_regions`, from 1) and a key below the figure.
+    label_kwargs : dict, optional
+        Look of the labels: 'fontsize' (in points, default 5), 'color' (of the text, default black),
+        'halo' (outline around the text, default white, None for none), 'line_color' and
+        'line_width' (of the callout lines, default '#333333' and 0.4).
 
     Returns
     -------
@@ -721,6 +829,8 @@ def plot_subcortical(data=None, atlas=None, custom_atlas_path=None, ax=None, cba
     outline_kwargs = get_outline_kwargs(outline, style)
 
     if plot_regions_separately:
+        if not labels_off(labels):
+            warnings.warn("labels are not drawn with plot_regions_separately: each image already shows one region.")
         # per-region output; export_path is always a directory here
         do_export = export_path is not None
         if do_export:
@@ -803,7 +913,10 @@ def plot_subcortical(data=None, atlas=None, custom_atlas_path=None, ax=None, cba
         return None if do_export else region_axes
 
     # setup plotter (combined / normal path)
-    ax, display_type, figsize = prepare_plotter(ax, display_type, sel_views, layout, figsize)
+    region_labels = start_labels(labels, rmesh_names, label_style, label_kwargs,
+                                 values=d_data if data is not None else None)
+    ax, display_type, figsize = prepare_plotter(ax, display_type, sel_views, layout, figsize,
+                                                label_view_width(region_labels))
     needs_bottom = (data is not None)
     plotter, ncols, nrows = setup_plotter(sel_views, layout, figsize, display_type,
                                           needs_bottom_row=needs_bottom)
@@ -851,6 +964,8 @@ def plot_subcortical(data=None, atlas=None, custom_atlas_path=None, ax=None, cba
             # an outline would shine through transparent regions
             if outline_kwargs and props['opacity'] == 1:
                 outlined.append(mesh)
+            if region_labels and props['opacity'] == 1:
+                add_label_mesh(region_labels, plotter.renderer, mesh, region=name)
 
             if data is not None and scalar_bar_mapper is None and 'scalars' in props:
                  scalar_bar_mapper = actor.mapper
@@ -869,7 +984,8 @@ def plot_subcortical(data=None, atlas=None, custom_atlas_path=None, ax=None, cba
         else:
             cbar_info.append({'cmap': cmap, 'vminmax': c_vlim})
 
-    return finalize_plot(plotter, export_path, display_type, ax=ax, cbar_info=cbar_info, cbar_kwargs=cbar_kwargs)
+    return finalize_plot(plotter, export_path, display_type, ax=ax, cbar_info=cbar_info, cbar_kwargs=cbar_kwargs,
+                         labels=region_labels)
 
 
 
@@ -944,7 +1060,8 @@ def plot_tracts(data=None, atlas=None, custom_atlas_path=None, ax=None, cbar_kwa
                 bmesh='midthickness', bmesh_alpha=0.15, bmesh_color='lightgray',
                 zoom=1.2, orientation_coloring=False, display_type='matplotlib',
                 tract_kwargs=dict(render_lines_as_tubes=True, line_width=1.2),
-                export_path=None, outline=None, bmesh_style='default'):
+                export_path=None, outline=None, bmesh_style='default',
+                labels=None, label_style='callouts', label_kwargs=None):
     """
     Visualize data on the white matter tractography bundles using a specified atlas.
 
@@ -1020,6 +1137,22 @@ def plot_tracts(data=None, atlas=None, custom_atlas_path=None, ax=None, cbar_kwa
     bmesh_style : {'default', 'glass'}, optional
         Look of the context brain. 'default' has the same transparency everywhere, 'glass' is clear
         in the middle and darker towards the edges, so it covers less of the data.
+    labels : bool, str, list, numpy.ndarray or dict, optional
+        Write tract names on the figure. Default None (no labels). True labels every tract that
+        shows in a view; a name, a list of names or a bool array (one value per tract, in the order
+        of `yabplot.get_atlas_regions`) labels those; a dict ``{name: text}`` labels those with your
+        own text. A label goes on each view where its tract is visible. Transparent tracts (`alpha`
+        or `nan_alpha` below 1) get no label. With display_type='interactive', a click on a tract
+        shows its name (and value) instead.
+    label_style : {'callouts', 'names', 'numbers'}, optional
+        'callouts' (default): the names beside the brain, each with a line to its tract. In a figure
+        yabplot makes, the views get wider to make room. 'names': the names on the tracts; a name
+        that would cover another is left out. 'numbers': a number on each tract (its place in
+        `yabplot.get_atlas_regions`, from 1) and a key below the figure.
+    label_kwargs : dict, optional
+        Look of the labels: 'fontsize' (in points, default 5), 'color' (of the text, default black),
+        'halo' (outline around the text, default white, None for none), 'line_color' and
+        'line_width' (of the callout lines, default '#333333' and 0.4).
 
     Returns
     -------
@@ -1068,7 +1201,10 @@ def plot_tracts(data=None, atlas=None, custom_atlas_path=None, ax=None, cbar_kwa
 
     # setup plotter
     sel_views = get_view_configs(views)
-    ax, display_type, figsize = prepare_plotter(ax, display_type, sel_views, layout, figsize)
+    region_labels = start_labels(labels, tract_names, label_style, label_kwargs,
+                                 values=d_data if data is not None else None)
+    ax, display_type, figsize = prepare_plotter(ax, display_type, sel_views, layout, figsize,
+                                                label_view_width(region_labels))
 
     needs_bottom = (data is not None and not orientation_coloring)
     plotter, ncols, nrows = setup_plotter(sel_views, layout, figsize, display_type,
@@ -1173,6 +1309,8 @@ def plot_tracts(data=None, atlas=None, custom_atlas_path=None, ax=None, cbar_kwa
 
             actor = plotter.add_mesh(pv_mesh, **props)
             add_shader(actor, style)
+            if region_labels and props['opacity'] == 1:
+                add_label_mesh(region_labels, plotter.renderer, pv_mesh, region=name, line_width=3)
 
             if data is not None and not orientation_coloring and scalar_bar_mapper is None and 'scalars' in props:
                 scalar_bar_mapper = actor.mapper
@@ -1189,7 +1327,8 @@ def plot_tracts(data=None, atlas=None, custom_atlas_path=None, ax=None, cbar_kwa
             cbar_info.append({'cmap': cmap, 'vminmax': c_vlim})
 
     # finalize
-    ret_val = finalize_plot(plotter, export_path, display_type, ax=ax, cbar_info=cbar_info, cbar_kwargs=cbar_kwargs)
+    ret_val = finalize_plot(plotter, export_path, display_type, ax=ax, cbar_info=cbar_info, cbar_kwargs=cbar_kwargs,
+                            labels=region_labels)
 
     if display_type != 'interactive':
         del plotter
@@ -1394,7 +1533,7 @@ def plot_connectome(matrix=None, atlas=None, custom_atlas_path=None, ax=None, cb
                     edge_vminmax=[None, None], edge_curve=0.1, directed=False,
                     style='default', bmesh_type='midthickness', bmesh_alpha=0.15,
                     bmesh_color='lightgray', zoom=1.2, display_type='matplotlib', export_path=None,
-                    outline=None, bmesh_style='default'):
+                    outline=None, bmesh_style='default', labels=None, label_style='callouts', label_kwargs=None):
     """
     visualizes an n x n connectivity matrix as a 3d network in the brain.
 
@@ -1474,6 +1613,22 @@ def plot_connectome(matrix=None, atlas=None, custom_atlas_path=None, ax=None, cb
     bmesh_style : {'default', 'glass'}, optional
         Look of the context brain. 'default' has the same transparency everywhere, 'glass' is clear
         in the middle and darker towards the edges, so it covers less of the data.
+    labels : bool, str, list, numpy.ndarray or dict, optional
+        Write node (region) names on the figure. Default None (no labels). True labels every node
+        that shows in a view; a name, a list of names or a bool array (one value per node, in the
+        order of the matrix rows) labels those; a dict ``{name: text}`` labels those with your own
+        text. A label goes on each view where its node is visible. Nodes of size 0 get no label.
+        With many nodes, pass a list of the ones to name. With display_type='interactive', a click
+        on a node shows its name (and value) instead.
+    label_style : {'callouts', 'names', 'numbers'}, optional
+        'callouts' (default): the names beside the brain, each with a line to its node. In a figure
+        yabplot makes, the views get wider to make room. 'names': the names on the nodes (beside
+        them); a name that would cover another is left out. 'numbers': a number on each node (its
+        place in the matrix rows, from 1) and a key below the figure.
+    label_kwargs : dict, optional
+        Look of the labels: 'fontsize' (in points, default 5), 'color' (of the text, default black),
+        'halo' (outline around the text, default white, None for none), 'line_color' and
+        'line_width' (of the callout lines, default '#333333' and 0.4).
 
     returns
     -------
@@ -1596,7 +1751,9 @@ def plot_connectome(matrix=None, atlas=None, custom_atlas_path=None, ax=None, cb
 
     # scene layout configuration
     sel_views = get_view_configs(views)
-    ax, display_type, figsize = prepare_plotter(ax, display_type, sel_views, layout, figsize)
+    region_labels = start_labels(labels, region_names, label_style, label_kwargs)
+    ax, display_type, figsize = prepare_plotter(ax, display_type, sel_views, layout, figsize,
+                                                label_view_width(region_labels))
 
     is_edge_mapped = (merged_edges is not None) and (edge_color is None)
     edge_metric_name = "data" if edge_thickness == 'weight' else None
@@ -1606,6 +1763,13 @@ def plot_connectome(matrix=None, atlas=None, custom_atlas_path=None, ax=None, cb
     shading_params = get_shading_preset(style)
     outline_kwargs = get_outline_kwargs(outline, style, line_width=0.4)
     node_mapper, edge_mapper = None, None
+
+    # one sphere per node for the labels, the names go beside the nodes
+    if region_labels:
+        region_labels['beside'] = True
+        node_spheres = {n: pv.Sphere(radius=r, center=c, theta_resolution=12, phi_resolution=12)
+                        for n, c, r in zip(region_names, node_cloud.points, node_cloud['Radius'])
+                        if r > 0 and not np.any(np.isnan(c))}
 
     # render loop over views
     for i, (view_name, cfg) in enumerate(sel_views.items()):
@@ -1622,6 +1786,9 @@ def plot_connectome(matrix=None, atlas=None, custom_atlas_path=None, ax=None, cb
 
         n_actor = plotter.add_mesh(nodes_mesh, **node_props)
         add_shader(n_actor, style)
+        if region_labels:
+            for n, sphere in node_spheres.items():
+                add_label_mesh(region_labels, plotter.renderer, sphere, region=n)
         if not rgb_mode and node_mapper is None: node_mapper = n_actor.mapper
 
         # render edges
@@ -1656,7 +1823,8 @@ def plot_connectome(matrix=None, atlas=None, custom_atlas_path=None, ax=None, cb
             if node_mapper is not None:
                 cbar_info.append({'cmap': node_cmap, 'vminmax': [n_vmin, n_vmax], 'title': node_title})
 
-    return finalize_plot(plotter, export_path=export_path, display_type=display_type, ax=ax, cbar_info=cbar_info, cbar_kwargs=cbar_kwargs)
+    return finalize_plot(plotter, export_path=export_path, display_type=display_type, ax=ax, cbar_info=cbar_info,
+                         cbar_kwargs=cbar_kwargs, labels=region_labels)
 
 
 ### PLOT FOR VOXEL-WISE DATA ###
@@ -1666,7 +1834,8 @@ def plot_voxelwise(nii_path, threshold='95%', n_levels=20, ax=None, cbar_kwargs=
                    vminmax=[None, None], blur_sigma=0.0, smooth_i=0, smooth_f=0.0,
                    style='default', bmesh='midthickness', bmesh_alpha=0.15, 
                    bmesh_color='lightgray', ignore_bmesh=True, zoom=1.2, 
-                   display_type='matplotlib', export_path=None, outline=None, bmesh_style='default'):
+                   display_type='matplotlib', export_path=None, outline=None, bmesh_style='default',
+                   labels=None, label_style='callouts', label_kwargs=None, min_cluster_size=20):
     """
     Visualize 3D voxelwise data from a NIfTI file by extracting it as surface meshes.
 
@@ -1737,6 +1906,24 @@ def plot_voxelwise(nii_path, threshold='95%', n_levels=20, ax=None, cbar_kwargs=
     bmesh_style : {'default', 'glass'}, optional
         Look of the context brain. 'default' has the same transparency everywhere, 'glass' is clear
         in the middle and darker towards the edges, so it covers less of the data.
+    labels : bool, list or dict, optional
+        Label the clusters: groups of touching voxels beyond the threshold (positive and negative
+        apart), numbered by size from the biggest. Default None (no labels). True writes the
+        coordinate of each cluster's peak (x, y, z in mm, in the space of the image); a list gives
+        your own text, biggest cluster first; a dict ``{number: text}`` names the clusters in it. A
+        label goes on each view where its cluster is visible. With display_type='interactive', a
+        click on a cluster shows its number, peak coordinate and peak value instead.
+    label_style : {'callouts', 'names', 'numbers'}, optional
+        'callouts' (default): the texts beside the brain, each with a line to its cluster. In a
+        figure yabplot makes, the views get wider to make room. 'names': the texts on the clusters;
+        one that would cover another is left out. 'numbers': the cluster number on each cluster and
+        a key below the figure.
+    label_kwargs : dict, optional
+        Look of the labels: 'fontsize' (in points, default 5), 'color' (of the text, default black),
+        'halo' (outline around the text, default white, None for none), 'line_color' and
+        'line_width' (of the callout lines, default '#333333' and 0.4).
+    min_cluster_size : int, optional
+        Clusters with fewer voxels get no label. Default is 20.
 
     Returns
     -------
@@ -1827,9 +2014,33 @@ def plot_voxelwise(nii_path, threshold='95%', n_levels=20, ax=None, cbar_kwargs=
     if not shell_meshes:
         raise ValueError("Extracted mesh has no vertices. Adjust threshold or blur_sigma.")
 
+    # clusters for the labels: their outer surface, and their peak
+    region_labels = None
+    if not labels_off(labels):
+        clusters = _voxel_clusters(data, data_to_contour, actual_threshold, img.affine, min_cluster_size)
+        peaks = ['({:.0f}, {:.0f}, {:.0f})'.format(*c['peak_mm']) for c in clusters]
+        # the name, shown on a click, has the number and the peak; the text is what is written
+        names = [f'cluster {i + 1} {p}' for i, p in enumerate(peaks)]
+        if isinstance(labels, dict):
+            unknown = [k for k in labels if not 1 <= int(k) <= len(names)]
+            if unknown:
+                warnings.warn(f"labels: there are {len(names)} clusters, ignoring {unknown}")
+            texts = {names[int(k) - 1]: str(t) for k, t in labels.items() if 1 <= int(k) <= len(names)}
+        elif isinstance(labels, (bool, np.bool_)):
+            texts = dict(zip(names, peaks))
+        elif isinstance(labels, (list, tuple, np.ndarray)) and np.asarray(labels).dtype != bool:
+            texts = dict(zip(names, map(str, labels)))
+        else:
+            raise ValueError("labels in plot_voxelwise must be True, a list of texts or a dict "
+                             "{cluster number: text}.")
+        region_labels = start_labels(texts, names, label_style, label_kwargs,
+                                     values={n: c['peak_value'] for n, c in zip(names, clusters)})
+        cluster_meshes = dict(zip(names, (c['surface'] for c in clusters)))
+
     # plotter setup
     sel_views = get_view_configs(views)
-    ax, display_type, figsize = prepare_plotter(ax, display_type, sel_views, layout, figsize)
+    ax, display_type, figsize = prepare_plotter(ax, display_type, sel_views, layout, figsize,
+                                                label_view_width(region_labels))
 
     plotter, ncols, nrows = setup_plotter(sel_views, layout, figsize, display_type, needs_bottom_row=True)
     plotter.enable_depth_peeling(number_of_peels=20)
@@ -1907,6 +2118,12 @@ def plot_voxelwise(nii_path, threshold='95%', n_levels=20, ax=None, cbar_kwargs=
             add_voxel_data()
             add_brain()
 
+        if region_labels:
+            for name, c_mesh in cluster_meshes.items():
+                if cfg['side'] in ('L', 'R'):
+                    c_mesh = c_mesh.clip(normal='x', origin=(0, 0, 0), invert=(cfg['side'] == 'L'))
+                add_label_mesh(region_labels, plotter.renderer, c_mesh, region=name)
+
         set_camera(plotter, cfg, zoom=zoom)
         plotter.hide_axes()
 
@@ -1919,4 +2136,35 @@ def plot_voxelwise(nii_path, threshold='95%', n_levels=20, ax=None, cbar_kwargs=
         else:
             cbar_info.append({'cmap': cmap, 'vminmax': [vmin, vmax], 'title': cbar_title})
 
-    return finalize_plot(plotter, export_path, display_type, ax=ax, cbar_info=cbar_info, cbar_kwargs=cbar_kwargs)
+    return finalize_plot(plotter, export_path, display_type, ax=ax, cbar_info=cbar_info, cbar_kwargs=cbar_kwargs,
+                         labels=region_labels)
+
+
+def _voxel_clusters(data, data_to_contour, threshold, affine, min_size):
+    """groups of touching voxels beyond the threshold (positive and negative apart), biggest
+    first: a list of dicts with their outer 'surface', 'peak_mm' and 'peak_value'."""
+    clusters = []
+    for sign in (1, -1):
+        found, _ = ndimage.label(sign * data >= threshold, structure=np.ones((3, 3, 3)))
+        for k, box in enumerate(ndimage.find_objects(found), start=1):
+            # one voxel of room around the cluster, so its surface is closed
+            box = tuple(slice(max(b.start - 1, 0), b.stop + 1) for b in box)
+            inside = found[box] == k
+            size = int(inside.sum())
+            if size < min_size:
+                continue
+            grid = pv.ImageData(dimensions=inside.shape, origin=[b.start for b in box])
+            grid.point_data['v'] = np.where(inside, sign * data_to_contour[box], 0.0).flatten(order='F')
+            surface = grid.contour(isosurfaces=[threshold], scalars='v')
+            if surface.n_points == 0:
+                continue
+            surface.transform(affine, inplace=True)
+            # the highest voxel; of several as high (e.g. a mask), the one nearest their middle
+            vals = np.where(inside, sign * data[box], -np.inf)
+            top = np.argwhere(vals == vals.max())
+            peak = top[np.argmin(np.linalg.norm(top - top.mean(axis=0), axis=1))]
+            peak_vox = peak + [b.start for b in box]
+            clusters.append({'size': size, 'surface': surface,
+                             'peak_mm': affine[:3, :3] @ peak_vox + affine[:3, 3],
+                             'peak_value': float(data[tuple(peak_vox)])})
+    return sorted(clusters, key=lambda c: -c['size'])

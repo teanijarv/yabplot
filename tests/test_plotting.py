@@ -416,3 +416,76 @@ def test_get_side_tokens(name, expected):
     """Verify that a side word at the start or end of a name decides its hemisphere."""
     from yabplot.plotting import _get_side_tokens
     assert _get_side_tokens(name) == expected
+
+@pytest.mark.parametrize("style", ['callouts', 'names', 'numbers'])
+def test_labels(style):
+    """Verify that labels name only the regions seen in the view, and that numbers follow the atlas order."""
+    regions = yab.get_atlas_regions('aseg', 'subcortical')
+    ax = yab.plot_subcortical(atlas='aseg', views=['left_lateral'], labels=True, label_style=style)
+    if style == 'numbers':
+        key = [t.get_text() for t in ax.child_axes[0].texts]
+        numbers, names = key[0::2], key[1::2]
+        assert numbers == [str(regions.index(n) + 1) for n in names]
+    else:
+        names = [t.get_text() for t in ax.texts]
+    assert names and all(n.startswith('Left-') for n in names)
+    plt.close('all')
+
+def test_labels_list_and_errors():
+    """Verify that a list labels only those regions, a hidden one is reported, and bad options are refused."""
+    with pytest.warns(UserWarning, match='Right-Thalamus'):
+        ax = yab.plot_subcortical(atlas='aseg', views=['left_lateral'], labels=['Left-Thalamus', 'Right-Thalamus'])
+    assert [t.get_text() for t in ax.texts] == ['Left-Thalamus']
+    with pytest.raises(ValueError, match='label_style'):
+        yab.plot_subcortical(atlas='aseg', labels=True, label_style='bubbles')
+    with pytest.raises(ValueError, match='label_kwargs'):
+        yab.plot_subcortical(atlas='aseg', labels=True, label_kwargs={'size': 3})
+    plt.close('all')
+
+def test_labels_other_plots(synthetic_nifti):
+    """Verify that the other plot types write their labels, and that names placed with a colorbar do not overlap."""
+    def texts(ax):
+        return sorted(t.get_text() for t in ax.texts)
+    regions = yab.get_atlas_regions('aparc', 'cortical')
+    ax = yab.plot_cortical(np.linspace(0, 1, len(regions)), atlas='aparc', views=['left_lateral'],
+                           labels=True, label_style='names')
+    assert len(texts(ax)) > 10 and all(n.startswith('L_') for n in texts(ax))
+    ax.figure.canvas.draw()
+    boxes = [t.get_window_extent() for t in ax.texts]
+    assert not any(a.overlaps(b) for i, a in enumerate(boxes) for b in boxes[i + 1:])
+    assert texts(yab.plot_tracts(atlas='xtract_tiny', views=['left_lateral'], labels=True))
+    matrix = np.random.default_rng(0).random((len(regions), len(regions)))
+    nodes = ['L_lateraloccipital', 'L_superiorfrontal', 'R_precentral']
+    assert texts(yab.plot_connectome(matrix, atlas='aparc', views=['superior'], edge_threshold=0.99,
+                                     node_size=3.0, labels=nodes, label_style='names')) == sorted(nodes)
+    lh, rh = pv.Sphere(radius=50), pv.Sphere(radius=50)
+    lh['Data'] = rh['Data'] = np.where(lh.points[:, 2] > 0, 1, 2)
+    assert texts(yab.plot_vertexwise(lh, rh, lut='auto', views=['left_lateral'],
+                                     labels={1: 'top', 2: 'bottom'})) == ['bottom', 'top']
+    # the peak of a cluster of equal values is its middle
+    assert texts(yab.plot_voxelwise(synthetic_nifti, threshold=5.0, blur_sigma=0, views=['superior'],
+                                    labels=True)) == ['(10, 10, 10)']
+    plt.close('all')
+
+def test_labels_click():
+    """Verify that a click on a region in the interactive window writes its name, and a click beside it clears it."""
+    from yabplot.labels import start_labels, add_label_mesh, enable_click_names
+    plotter = pv.Plotter(off_screen=True, window_size=(200, 200))
+    labels = start_labels(True, ['a', 'b'])
+    for name, x in [('a', -1.5), ('b', 1.5)]:
+        sphere = pv.Sphere(center=(x, 0, 0))
+        plotter.add_mesh(sphere)
+        add_label_mesh(labels, plotter.renderer, sphere, region=name)
+    plotter.view_xy()
+    plotter.show(auto_close=False)
+    enable_click_names(plotter, labels)
+    plotter.iren.interactor.Enable()  # an off-screen window ignores events otherwise
+    def shown():
+        props = plotter.renderer.GetViewProps()
+        return [props.GetItemAsObject(i).GetInput() for i in range(props.GetNumberOfItems())
+                if props.GetItemAsObject(i).IsA('vtkTextActor')]
+    plotter.iren._mouse_left_button_click(150, 100)
+    assert shown() == ['b']
+    plotter.iren._mouse_left_button_click(100, 190)
+    assert shown() == []
+    plotter.close()

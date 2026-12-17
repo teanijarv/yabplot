@@ -61,6 +61,7 @@ nav:
       - getting started: tutorials/getting_started.ipynb
       - data mapping: tutorials/data_mapping.ipynb
       - plot styling: tutorials/plot_styling.ipynb
+      - plot annotations: tutorials/plot_annotations.ipynb
       - plotting voxel-wise: tutorials/plotting_voxelwise.ipynb
       - plotting vertex-wise: tutorials/plotting_vertexwise.ipynb
       - plotting tractometry: tutorials/plotting_tractometry.ipynb
