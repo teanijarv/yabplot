@@ -105,7 +105,21 @@ def get_view_configs(view_names):
         'posterior':     {'pos': (0, -1, 0), 'up': (0, 0, 1), 'side': 'both'}
     }
     if view_names is None: return all_views
-    return {k: all_views[k] for k in view_names if k in all_views}
+    # your own cameras: {name: {'pos': (x, y, z), 'up': (x, y, z), 'side': 'L' | 'R' | 'both'}}
+    if isinstance(view_names, dict):
+        for name, cfg in view_names.items():
+            if not isinstance(cfg, dict) or not {'pos', 'up'} <= set(cfg) or \
+                    cfg.get('side', 'both') not in ('L', 'R', 'both'):
+                raise ValueError(f"view {name!r} must be a dict with 'pos', 'up' and optionally "
+                                 f"'side' ('L', 'R' or 'both'), e.g. "
+                                 f"{{'pos': (-1, 1, 0.5), 'up': (0, 0, 1), 'side': 'both'}}.")
+        return {name: {'side': 'both', **cfg} for name, cfg in view_names.items()}
+    if isinstance(view_names, str): view_names = [view_names]
+    unknown = [k for k in view_names if k not in all_views]
+    if unknown or not view_names:
+        raise ValueError(f"unknown views {unknown}. Options: {list(all_views)}, "
+                         f"or a dict of your own cameras.")
+    return {k: all_views[k] for k in view_names}
 
 def prepare_plotter(ax, display_type, sel_views, layout, figsize, view_width=3.5, cbar=True):
     """
@@ -222,6 +236,9 @@ def setup_plotter(sel_views, layout, figsize, display_type, needs_bottom_row=Tru
                          off_screen=(display_type != 'interactive'),
                          window_size=actual_size, border=False)
     plotter.set_background('white')
+    # pyvista's 8x multisampling adds nothing to the scale=5 screenshots, doubles the render time
+    # without a graphics card, and there drops the see-through brain behind depth-peeled meshes
+    if display_type != 'interactive': plotter.disable_anti_aliasing()
     return plotter, ncols, nrows
 
 def add_shader(actor, name):
@@ -356,6 +373,24 @@ def add_colorbars(plotter, mappers, titles):
             title_font_size=7, label_font_size=7, n_labels=3, fmt="%g"
         )
 
+def shrink_screenshot(img, k):
+    """averages k x k pixel blocks of an rgba screenshot, weighted by alpha, so the edges against
+    the transparent background keep their color."""
+    if k <= 1 or img.shape[2] != 4: return img
+    h, w = img.shape[0] // k * k, img.shape[1] // k * k
+    color = np.zeros((h // k, w // k, 3), np.uint16)
+    alpha = np.zeros((h // k, w // k, 1), np.uint16)
+    for i in range(k):
+        for j in range(k):
+            part = img[i:h:k, j:w:k]
+            a = part[..., 3:].astype(np.uint16)
+            color += part[..., :3] * a // 255
+            alpha += a
+    out = np.empty((h // k, w // k, 4), np.uint8)
+    out[..., :3] = np.round(color * np.float32(255) / np.maximum(alpha, 1)).clip(0, 255)
+    out[..., 3:] = (alpha + k * k // 2) // (k * k)
+    return out
+
 def finalize_plot(plotter, export_path, display_type, ax=None, cbar=True, cbar_info=None,
                   cbar_kwargs=None, labels=None):
     """
@@ -397,7 +432,14 @@ def finalize_plot(plotter, export_path, display_type, ax=None, cbar=True, cbar_i
         # convert to matplotlib figure/axis
         ret_ax = ax
         ret_fig = None
+        shrink = 1
         if img is not None and ax is not None:
+            # about twice the pixels the axes get at 300 dpi are kept: matplotlib 3.11 takes three
+            # times as long as 3.10 to draw the full screenshot, which has four to five times that
+            box = ax.get_window_extent()
+            px_per_inch = ax.figure.dpi * max(img.shape[1] / box.width, img.shape[0] / box.height)
+            shrink = min(16, max(1, int(px_per_inch / 600)))  # the sums fit uint16 up to 16
+            img = shrink_screenshot(img, shrink)
             ax.imshow(img)
             ax.axis('off')
             ret_fig = ax.get_figure()
@@ -460,7 +502,7 @@ def finalize_plot(plotter, export_path, display_type, ax=None, cbar=True, cbar_i
                 ax.apply_aspect(locator(ax, renderer))
             else:
                 ax.apply_aspect()
-            draw_labels(ax, labels, label_views, scale=5)
+            draw_labels(ax, labels, label_views, scale=5 / shrink)
 
         # save the full matplotlib figure if path provided
         if export_path and ret_fig is not None:

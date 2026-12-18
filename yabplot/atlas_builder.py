@@ -95,8 +95,8 @@ def build_cortical_atlas(nii_path, wb_txt_path, out_dir, include_list=None, excl
                 continue
             
         clean_name = name.replace(' ', '_').replace('/', '-')
-        np.random.seed(rid)
-        r, g, b = np.random.randint(50, 255, 3) 
+        # its own generator, so the user's np.random is left alone (same colors as np.random.seed)
+        r, g, b = np.random.RandomState(rid).randint(50, 255, 3)
         
         # store the string in the dictionary instead of writing to a file yet
         lut_dict[rid] = f"{rid}  {clean_name}  {r}  {g}  {b}  0"

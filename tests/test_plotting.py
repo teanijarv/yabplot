@@ -44,6 +44,15 @@ def test_plotter_instantiation():
     plotter.show()
     plotter.close()
 
+def test_views():
+    """Verify that a single view name and a dict of cameras work, and unknown names raise."""
+    from yabplot.scene import get_view_configs
+    assert list(get_view_configs('superior')) == ['superior']
+    mine = get_view_configs({'oblique': {'pos': (-1, 1, 0.5), 'up': (0, 0, 1)}})
+    assert mine['oblique']['side'] == 'both'
+    with pytest.raises(ValueError, match="unknown views"):
+        get_view_configs(['left_lateral', 'lateral_left'])
+
 def test_plot_cortical():
     """Smoke test: verify that plot_cortical renders with standard atlas and a named nan_color."""
     yab.plot_cortical(atlas='aparc', nan_color='lightgray', display_type='matplotlib')
@@ -202,6 +211,29 @@ def test_connectome_subcortical_order():
     images = [yab.plot_connectome(matrix=m, atlas='aseg', views=['superior'], display_type='object').screenshot()
               for m in (matrix, pd.DataFrame(matrix, index=regions, columns=regions))]
     assert np.array_equal(*images)
+
+def test_connectome_category():
+    """Verify that category picks the subcortical aal3, which is also a cortical atlas."""
+    n = len(yab.get_atlas_regions('aal3', 'subcortical'))
+    with pytest.raises(ValueError, match="category='subcortical'"):
+        yab.plot_connectome(np.ones((n, n)), atlas='aal3', display_type='object')
+    yab.plot_connectome(np.ones((n, n)), atlas='aal3', category='subcortical', views=['superior'],
+                        display_type='object').close()
+
+def test_custom_cortical_lut(tmp_path):
+    """A FreeSurfer-style LUT ('#' comments, '0 Unknown') in a folder named like 'my_luts' with other .txt files."""
+    import shutil
+    from yabplot.data import _resolve_resource_path, _find_cortical_files
+    csv, lut = _find_cortical_files(_resolve_resource_path('aparc', 'cortical'), strict_name='aparc')
+    folder = tmp_path / 'my_luts' / 'atlas'
+    folder.mkdir(parents=True)
+    shutil.copy(csv, folder)
+    (folder / 'aparc_LUT.txt').write_text('# No. Label Name: R G B A\n0 Unknown 0 0 0 0\n' + open(lut).read())
+    (folder / 'notes.txt').write_text('my notes\n')
+    regions = yab.get_atlas_regions(None, 'cortical', str(folder))
+    assert regions == yab.get_atlas_regions('aparc', 'cortical')
+    yab.plot_connectome(np.ones((len(regions), len(regions))), custom_atlas_path=str(folder),
+                        views=['superior'], display_type='object').close()
 
 
 def test_matplotlib_ax_compatibility():

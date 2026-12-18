@@ -36,6 +36,16 @@ def test_get_region_boundaries():
     assert get_region_boundaries(verts, faces, labels, region_ids=[3]) is None
 
 
+def test_puzzle_pieces_zero_is_data():
+    """A value of 0 is data, only NaN is missing (zeros were drawn in nan_color)."""
+    from yabplot.mesh import get_puzzle_pieces
+    plane = pv.Plane(i_resolution=4, j_resolution=4).triangulate()
+    verts, faces = plane.points, plane.faces.reshape(-1, 4)[:, 1:]
+    vals = np.where(verts[:, 0] < 0, 0.0, 1.0)
+    _, pieces = get_puzzle_pieces(verts, faces, vals)
+    assert set(np.unique(pieces[0]['Data'])) == {0.0, 1.0}
+
+
 def _box_pair():
     """two boxes that share the wall at x=0 (the second mirrors the first)."""
     left = pv.Box(bounds=(-10, 0, -5, 5, -5, 5), level=2).triangulate()

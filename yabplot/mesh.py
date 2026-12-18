@@ -318,7 +318,7 @@ def get_puzzle_pieces(v, f, raw_vals):
     Creates sharp boundaries without gaps by calculating smooth probability fields
     and interpolating them onto a highly subdivided continuous mesh.
     """
-    valid_mask = ~np.isnan(raw_vals) & (raw_vals != 0.0)
+    valid_mask = ~np.isnan(raw_vals)
     u_vals = np.unique(raw_vals[valid_mask])
     
     # if no data, skip

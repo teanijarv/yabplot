@@ -320,7 +320,7 @@ def _find_cortical_files(atlas_dir, strict_name=None):
         csv_path = csv_candidates[0]
     elif len(csv_candidates) > 1:
         # resolve ambiguity
-        filtered = [f for f in csv_candidates if 'conte69' in f]
+        filtered = [f for f in csv_candidates if 'conte69' in os.path.basename(f)]
         if len(filtered) == 1:
             csv_path = filtered[0]
         else:
@@ -335,7 +335,8 @@ def _find_cortical_files(atlas_dir, strict_name=None):
         lut_path = lut_candidates[0]
     elif len(lut_candidates) > 1:
         # resolve ambiguity
-        filtered = [f for f in lut_candidates if 'LUT' in f or 'lut' in f]
+        # by the file name: a folder such as 'my_luts' would match every file
+        filtered = [f for f in lut_candidates if 'lut' in os.path.basename(f).lower()]
         if len(filtered) == 1:
             lut_path = filtered[0]
         else:
@@ -360,7 +361,7 @@ def _get_ordered_names(atlas_dir, file_map):
             if file.endswith('.txt') and 'registry' not in file:
                 txt_files.append(os.path.join(root, file))
     def file_priority(filepath):
-        name = filepath.lower()
+        name = os.path.basename(filepath).lower()
         if 'lut' in name: return 0
         if 'order' in name: return 1
         return 2

@@ -21,7 +21,7 @@ from .data import (
 
 from .utils import (
     load_gii, load_gii2pv, prep_data,
-    generate_distinct_colors, parse_lut
+    generate_distinct_colors, parse_lut, widen_equal_limits
 )
 
 from .mesh import (
@@ -162,11 +162,14 @@ def _render_cortical_views(lh_v, lh_f, lh_vals, rh_v, rh_f, rh_vals, is_cat,
         all_vals = np.concatenate([lh_vals, rh_vals])
         vmin = vminmax[0] if vminmax[0] is not None else np.nanmin(all_vals)
         vmax = vminmax[1] if vminmax[1] is not None else np.nanmax(all_vals)
+        vmin, vmax = widen_equal_limits(vmin, vmax)
 
     # process vertices
     results = []
     for v, f, raw in [(lh_v, lh_f, lh_vals), (rh_v, rh_f, rh_vals)]:
         if proc_vertices == 'sharp':
+            # only NaN is missing data; label 0 is the background of atlases and label data
+            if is_cat: raw = np.where(np.asarray(raw) == 0, np.nan, raw)
             base, pieces = get_puzzle_pieces(v, f, raw)
             results.append((base, pieces))
         else:
@@ -312,9 +315,11 @@ def plot_cortical(data=None, atlas=None, custom_atlas_path=None,
         share one colorbar. Default is True.
     cbar_kwargs : dict, optional
         Arguments passed to the colorbar (`matplotlib.pyplot.colorbar`).
-    views : list of str, optional
-        Views to display. Can be a list of presets ('left_lateral', 'right_medial', etc.)
-        or a dictionary of camera configurations. Defaults to all views.
+    views : str, list of str or dict, optional
+        Views to display: a preset or a list of presets ('left_lateral', 'right_medial', etc.),
+        or your own cameras as a dict ``{name: {'pos': (x, y, z), 'up': (x, y, z), 'side': 'L'}}``
+        ('pos' is the direction the camera looks from; 'side' is the hemisphere shown, 'L', 'R'
+        or 'both', the default). Defaults to all views.
     layout : tuple (rows, cols), optional
         Grid layout for subplots. If None, automatically calculated based on the number of views.
     bmesh : str
@@ -324,7 +329,7 @@ def plot_cortical(data=None, atlas=None, custom_atlas_path=None,
     figsize : tuple (width, height), optional
         Window size in inches. If None, automatically calculated based on the number of views and layout.
     cmap : str or matplotlib.colors.Colormap, optional
-        Colormap for continuous data. Ignored if `data` is None. Default is 'RdYlBu_r'.
+        Colormap for continuous data. Ignored if `data` is None. Default is 'coolwarm'.
     vminmax : list [min, max], optional
         Manual lower and upper bounds for the colormap. If [None, None],
         bounds are inferred from the data range.
@@ -339,7 +344,7 @@ def plot_cortical(data=None, atlas=None, custom_atlas_path=None,
     proc_vertices : str or None, optional
         Whether to process the vertices edges according to geometry of bmesh.
         Set to None to not perform.
-        'blur': Applies simple blurring between different color vertices.
+        'blur': Applies simple blurring between different color vertices (only with `data`).
         'sharp': Applies sharpening of the resolution of different color vertices (default).
     display_type : {'matplotlib', 'interactive', 'pyvista', 'object'}, optional
         'matplotlib': returns a matplotlib figure and axis (default).
@@ -397,8 +402,9 @@ def plot_cortical(data=None, atlas=None, custom_atlas_path=None,
     if atlas is None and custom_atlas_path is None:
         atlas = 'aparc'
     is_cat = (data is None)
-    if isinstance(data, (pd.Series, pd.DataFrame)):
-        data = prep_data(data, None, atlas, 'cortical')
+    # 'blur' mixes neighbouring label ids, which would draw wrong regions on the edges
+    if is_cat and proc_vertices not in ('sharp', None):
+        raise ValueError("proc_vertices must be 'sharp' or None for an atlas without data.")
 
     # load brain mesh, and the cerebellum and brainstem of a *_cb mesh
     b_lh_path, b_rh_path = get_surface_paths(bmesh, 'bmesh')
@@ -415,8 +421,11 @@ def plot_cortical(data=None, atlas=None, custom_atlas_path=None,
     # load mapping data
     tar_labels = np.loadtxt(csv_path, dtype=int)
     lut_ids, lut_colors, lut_names, max_id = parse_lut(lut_path)
+    names = [lut_names[i] for i in lut_ids]
 
-    # map data
+    # map data (names that are not regions of the atlas are left out with a warning)
+    if isinstance(data, (dict, pd.Series, pd.DataFrame)):
+        data = prep_data(data, names, atlas, 'cortical')
     all_vals = map_values_to_surface(data, tar_labels, lut_ids, lut_names)
     lh_vals_raw = all_vals[:len(lh_v)]
     rh_vals_raw = all_vals[len(lh_v):]
@@ -432,7 +441,6 @@ def plot_cortical(data=None, atlas=None, custom_atlas_path=None,
         )
 
     # labels: the region of each vertex, in the order of get_atlas_regions
-    names = [lut_names[i] for i in lut_ids]
     region_labels = start_labels(
         labels, names, label_style, label_kwargs,
         values=dict(zip(names, map_values_to_surface(data, lut_ids, lut_ids, lut_names)))
@@ -486,9 +494,11 @@ def plot_vertexwise(lh, rh, scalars='Data',
         share one colorbar. Default is True.
     cbar_kwargs : dict, optional
         Arguments passed to the colorbar (`matplotlib.pyplot.colorbar`).
-    views : list of str, optional
-        Can be a list of presets ('left_lateral', 'right_medial', etc.)
-        or a dictionary of camera configurations. Defaults to all views.
+    views : str, list of str or dict, optional
+        Views to display: a preset or a list of presets ('left_lateral', 'right_medial', etc.),
+        or your own cameras as a dict ``{name: {'pos': (x, y, z), 'up': (x, y, z), 'side': 'L'}}``
+        ('pos' is the direction the camera looks from; 'side' is the hemisphere shown, 'L', 'R'
+        or 'both', the default). Defaults to all views.
     layout : tuple (rows, cols), optional
         Grid layout for subplots. If None, auto-calculated.
     figsize : tuple (width, height), optional
@@ -678,9 +688,11 @@ def plot_subcortical(data=None, atlas=None, custom_atlas_path=None,
         share one colorbar. Default is True.
     cbar_kwargs : dict, optional
         Arguments passed to the colorbar (`matplotlib.pyplot.colorbar`).
-    views : list of str, optional
-        Views to display. Can be a list of presets ('left_lateral', 'right_medial', etc.)
-        or a dictionary of camera configurations. Defaults to all views.
+    views : str, list of str or dict, optional
+        Views to display: a preset or a list of presets ('left_lateral', 'right_medial', etc.),
+        or your own cameras as a dict ``{name: {'pos': (x, y, z), 'up': (x, y, z), 'side': 'L'}}``
+        ('pos' is the direction the camera looks from; 'side' is the hemisphere shown, 'L', 'R'
+        or 'both', the default). Defaults to all views.
     layout : tuple (rows, cols), optional
         Grid layout for subplots. If None, automatically calculated based on the number of views.
     figsize : tuple (width, height), optional
@@ -820,7 +832,7 @@ def plot_subcortical(data=None, atlas=None, custom_atlas_path=None,
         valid_vals = [v for v in d_data.values() if pd.notna(v)]
         vmin = vminmax[0] if vminmax[0] is not None else (min(valid_vals) if valid_vals else 0)
         vmax = vminmax[1] if vminmax[1] is not None else (max(valid_vals) if valid_vals else 1)
-        c_vlim = [vmin, vmax]
+        c_vlim = list(widen_equal_limits(vmin, vmax))
     else:
         # determine the key for each region: base name (hemisphere-shared) or the raw name
         color_keys = (
@@ -1112,9 +1124,11 @@ def plot_tracts(data=None, atlas=None, custom_atlas_path=None,
         share one colorbar. Default is True.
     cbar_kwargs : dict, optional
         Arguments passed to the colorbar (`matplotlib.pyplot.colorbar`).
-    views : list of str, optional
-        Views to display. Can be a list of presets ('left_lateral', 'right_medial', etc.)
-        or a dictionary of camera configurations. Defaults to all views.
+    views : str, list of str or dict, optional
+        Views to display: a preset or a list of presets ('left_lateral', 'right_medial', etc.),
+        or your own cameras as a dict ``{name: {'pos': (x, y, z), 'up': (x, y, z), 'side': 'L'}}``
+        ('pos' is the direction the camera looks from; 'side' is the hemisphere shown, 'L', 'R'
+        or 'both', the default). Defaults to all views.
     layout : tuple (rows, cols), optional
         Grid layout for subplots. If None, automatically calculated based on the number of views.
     figsize : tuple (width, height), optional
@@ -1220,7 +1234,7 @@ def plot_tracts(data=None, atlas=None, custom_atlas_path=None,
             vmax = vminmax[1] if vminmax[1] is not None else (np.max(valid_vals) if len(valid_vals) else 1)
         else:
             vmin, vmax = 0, 1
-        c_vlim = [vmin, vmax]
+        c_vlim = list(widen_equal_limits(vmin, vmax))
     # categorical/orientation mode
     else:
         colors = generate_distinct_colors(len(tract_names), seed=42)
@@ -1241,7 +1255,6 @@ def plot_tracts(data=None, atlas=None, custom_atlas_path=None,
     plotter, ncols, nrows = setup_plotter(sel_views, layout, figsize, display_type,
                                            needs_bottom_row=needs_bottom, cbar=cbar)
     plotter.enable_depth_peeling(number_of_peels=10)
-    plotter.enable_anti_aliasing('msaa') # smooth lines
     shading_params = get_shading_preset(style)
     outline_kwargs = get_outline_kwargs(outline, style, line_width=0.35)
     scalar_bar_mapper = None
@@ -1413,7 +1426,7 @@ def _extract_centroids(category, atlas, custom_atlas_path, bmesh_type):
         # compute the mean coordinate (centroid) of all vertices belonging to each region,
         # in ID order like get_atlas_regions, so matrix rows land on the right nodes
         for rid, rname in sorted(true_lut.items()):
-            if rname.lower() == 'unknown': continue
+            if rid == 0: continue   # the background, as in parse_lut
 
             mask = (labels == rid)
             if np.any(mask):
@@ -1562,7 +1575,8 @@ def plot_connectome(matrix=None, atlas=None, custom_atlas_path=None,
                     edge_vminmax=[None, None], edge_curve=0.1, directed=False,
                     style='default', bmesh_type='midthickness', bmesh_alpha=0.15,
                     bmesh_color='lightgray', zoom=1.2, display_type='matplotlib', export_path=None,
-                    outline=None, bmesh_style='default', labels=None, label_style='callouts', label_kwargs=None):
+                    outline=None, bmesh_style='default', labels=None, label_style='callouts', label_kwargs=None,
+                    category=None):
     """
     visualizes an n x n connectivity matrix as a 3d network in the brain.
 
@@ -1666,6 +1680,9 @@ def plot_connectome(matrix=None, atlas=None, custom_atlas_path=None,
         Look of the labels: 'fontsize' (in points, default 5), 'color' (of the text, default black),
         'halo' (outline around the text, default white, None for none), 'line_color' and
         'line_width' (of the callout lines, default '#333333' and 0.4).
+    category : {'cortical', 'subcortical'}, optional
+        which kind of atlas `atlas` is. only needed for names that are both, like 'aal3'
+        (cortical unless given). found from the files for `custom_atlas_path`.
 
     returns
     -------
@@ -1679,18 +1696,23 @@ def plot_connectome(matrix=None, atlas=None, custom_atlas_path=None,
 
     # detect atlas category and validate inputs
     bmesh_type = bmesh_type or 'midthickness'
-    category = None
-    if custom_atlas_path:
-        files = os.listdir(custom_atlas_path)
+    if category not in (None, 'cortical', 'subcortical'):
+        raise ValueError("category must be 'cortical' or 'subcortical'.")
+    found = []
+    if custom_atlas_path and category is None:
+        # the files can also be a folder down, as for the other plots
+        files = [f for _, _, names in os.walk(custom_atlas_path) for f in names]
         if any(f.endswith('.csv') for f in files): category = 'cortical'
         elif any(f.endswith('.vtk') or f.endswith('.gii') for f in files): category = 'subcortical'
         else: raise ValueError("could not detect atlas type in custom path.")
-    else:
+    elif not custom_atlas_path:
         atlas = atlas or 'aparc'
         resources = get_available_resources()
-        if atlas in resources.get('cortical', []): category = 'cortical'
-        elif atlas in resources.get('subcortical', []): category = 'subcortical'
-        else: raise ValueError(f"atlas '{atlas}' not found in registry.")
+        found = [c for c in ('cortical', 'subcortical') if atlas in resources.get(c, [])]
+        if not found: raise ValueError(f"atlas '{atlas}' not found in registry.")
+        if category is not None and category not in found:
+            raise ValueError(f"atlas '{atlas}' is not a {category} atlas.")
+        category = category or found[0]
 
     # load visual context brain
     bmesh = load_bmesh(bmesh_type) if bmesh_type else {}
@@ -1707,12 +1729,16 @@ def plot_connectome(matrix=None, atlas=None, custom_atlas_path=None,
             mat = np.array(matrix, dtype=float)
 
         if mat.shape != (n_nodes, n_nodes):
-            raise ValueError(f"matrix shape {mat.shape} does not match atlas regions ({n_nodes}).")
+            other = [c for c in found if c != category]
+            hint = f" '{atlas}' is also a {other[0]} atlas: pass category='{other[0]}'." if other else ""
+            raise ValueError(f"matrix shape {mat.shape} does not match atlas regions ({n_nodes}).{hint}")
 
         if isinstance(edge_threshold, str) and edge_threshold.endswith('%'):
             perc = float(edge_threshold.strip('%'))
-            upper_tri = np.abs(mat[np.triu_indices_from(mat, k=1)])
-            valid_edges = upper_tri[~np.isnan(upper_tri)]
+            # the percentile of the edges that can be drawn: both directions when directed
+            edges = mat[~np.eye(n_nodes, dtype=bool)] if directed else mat[np.triu_indices_from(mat, k=1)]
+            edges = np.abs(edges)
+            valid_edges = edges[~np.isnan(edges)]
             actual_thresh = np.percentile(valid_edges, perc) if len(valid_edges) > 0 else 0
         else:
             actual_thresh = float(edge_threshold)
@@ -1723,7 +1749,7 @@ def plot_connectome(matrix=None, atlas=None, custom_atlas_path=None,
     node_cloud = pv.PolyData(np.array([centroids[n] for n in region_names]))
 
     # parse node sizes (constant, 'strength', or custom data array)
-    raw_sizes, is_size_mapped, size_name = _parse_node_metrics(node_size, mat, actual_thresh, directed, n_nodes, region_names)
+    raw_sizes, is_size_mapped, _ = _parse_node_metrics(node_size, mat, actual_thresh, directed, n_nodes, region_names)
     if is_size_mapped:
         s_min, s_max = np.nanmin(raw_sizes), np.nanmax(raw_sizes)
         # scale radii between 0 and 4 based on the data
@@ -1735,9 +1761,9 @@ def plot_connectome(matrix=None, atlas=None, custom_atlas_path=None,
     is_node_mapped, color_name = False, None
     n_vmin, n_vmax = None, None
 
-    if matrix is None:
+    # without a matrix there is no strength to color by: the atlas colors, unless others are given
+    if matrix is None and isinstance(node_color, str) and node_color == 'strength':
         node_color = 'atlas'
-        node_size = 2.0
 
     if isinstance(node_color, str) and node_color == 'atlas':
         # use default atlas categorical colors
@@ -1768,7 +1794,7 @@ def plot_connectome(matrix=None, atlas=None, custom_atlas_path=None,
 
         n_vmin = node_vminmax[0] if node_vminmax[0] is not None else np.nanmin(raw_colors)
         n_vmax = node_vminmax[1] if node_vminmax[1] is not None else np.nanmax(raw_colors)
-        if n_vmin == n_vmax: n_vmin, n_vmax = n_vmin - 0.1, n_vmax + 0.1
+        n_vmin, n_vmax = widen_equal_limits(n_vmin, n_vmax)
 
     nodes_mesh = node_cloud.glyph(
         scale='Radius', geom=pv.Sphere(radius=1.0, theta_resolution=16, phi_resolution=16), orient=False
@@ -1784,7 +1810,7 @@ def plot_connectome(matrix=None, atlas=None, custom_atlas_path=None,
         if e_vmin is not None:
             e_vmin = edge_vminmax[0] if edge_vminmax[0] is not None else e_vmin
             e_vmax = edge_vminmax[1] if edge_vminmax[1] is not None else e_vmax
-            if e_vmin == e_vmax: e_vmin, e_vmax = e_vmin - 0.1, e_vmax + 0.1
+            e_vmin, e_vmax = widen_equal_limits(e_vmin, e_vmax)
 
     # scene layout configuration
     sel_views = get_view_configs(views)
@@ -1793,8 +1819,8 @@ def plot_connectome(matrix=None, atlas=None, custom_atlas_path=None,
                                                 label_view_width(region_labels), cbar)
 
     is_edge_mapped = (merged_edges is not None) and (edge_color is None)
-    edge_metric_name = "data" if edge_thickness == 'weight' else None
-    needs_bottom = is_node_mapped or is_edge_mapped or size_name or edge_metric_name
+    # node sizes and edge widths get no colorbar
+    needs_bottom = is_node_mapped or is_edge_mapped
 
     plotter, ncols, nrows = setup_plotter(sel_views, layout, figsize, display_type,
                                           needs_bottom_row=needs_bottom, cbar=cbar)
@@ -2084,7 +2110,6 @@ def plot_voxelwise(nii_path, threshold='95%', n_levels=20, ax=None, cbar=True, c
 
     plotter, ncols, nrows = setup_plotter(sel_views, layout, figsize, display_type, cbar=cbar)
     plotter.enable_depth_peeling(number_of_peels=20)
-    plotter.enable_anti_aliasing('msaa')
     shading_params = get_shading_preset(style)
     outline_kwargs = get_outline_kwargs(outline, style)
     scalar_bar_mapper = None
