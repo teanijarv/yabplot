@@ -33,7 +33,7 @@
           <label id="drop">
             <input id="file" type="file" multiple>
             <span>drop a file here, or <u>choose one</u></span>
-            <small>table or matrix (csv, tsv, npy), volume (nii), surface values (gii, left and right together)</small>
+            <small>table or matrix (csv, tsv, xlsx, npy), volume (nii), surface values (gii, left and right together)</small>
           </label>
           <p>or try an example</p>
           <ul id="samples"></ul>
@@ -58,6 +58,7 @@
         <div id="suggestions"></div>
         <label class="field"><span>type</span><select id="plot"></select></label>
         <label id="atlas-field" class="field"><span>atlas</span><select id="atlas"></select></label>
+        <details id="atlas-names"><summary></summary><a id="template" download>download a csv with these names</a><ul></ul></details>
         <div id="match" role="status"></div>
       </section>
 

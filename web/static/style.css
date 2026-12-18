@@ -72,8 +72,13 @@ input[type=color] { width: 44px; height: 28px; padding: 2px; border: 1px solid v
 .choice { align-items: flex-start; margin-bottom: 8px; cursor: pointer; }
 .choice input { margin-top: 4px; }
 .choice small { display: block; }
-#match ul { max-height: 160px; margin: 4px 0 8px; overflow-y: auto; font: 12px/1.6 'Roboto Mono', monospace; }
+#atlas-names { margin-bottom: 10px; font-size: 13px; }
+#atlas-names a { display: block; margin-top: 4px; }
+#match ul, #atlas-names ul { max-height: 160px; margin: 4px 0 8px; overflow-y: auto; font: 12px/1.6 'Roboto Mono', monospace; }
 #match p, #match details { font-size: 13px; }
+.rename { margin-bottom: 10px; padding: 10px 12px; border: 1px solid var(--accent); border-radius: 2px; font-size: 13px; }
+.rename ul { margin-top: 6px; }
+.rename button { height: 28px; padding: 0 14px; border: 1px solid var(--accent); border-radius: 2px; background: var(--accent); color: var(--on-accent); }
 summary { color: var(--accent); cursor: pointer; }
 #more > summary { margin-bottom: 10px; }
 .bad, #error { color: var(--error); }

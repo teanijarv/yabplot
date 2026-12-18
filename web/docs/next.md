@@ -10,22 +10,28 @@ the plan, as agreed on 2026-12-15 and 16, then what we know about each topic. ho
 - [x] GitHub Actions builds the image for Intel/AMD and publishes it to ghcr.io (this is also the first check of the x86 image)
 - [ ] commit and push `web/` and `.github/workflows/web-image.yml` (the workflow then builds the image), and make the image on ghcr.io public, as Serve needs public code and images
 - [ ] create the project on Serve and add the app: the image, port 8000, private
-- [ ] test it on the default 2 vCPU and 4 GB. everything should work, but cortical figures only with 4 views or fewer (8 views stop for lack of memory, with a message)
-- [ ] ask serve@scilifelab.se for 4 vCPU and 8 GB, with the measurements in [overview.md](overview.md)
+- [ ] decide how the image draws surfaces. it draws with EGL, where PyVista turns yabplot's FXAA into SSAA, which doubles the time of surface figures, adds 0.5-1 GB, and puts a warning from PyVista under every figure (measurements in [overview.md](overview.md)). the choices:
+  - xvfb in the image: FXAA works, the same figures in half the time, no warning. Xvfb has to start before the app, from a small start script, as `xvfb-run` as the first process of a container waits forever
+  - yabplot asks for no FXAA when VTK uses EGL: no warning, a change in yabplot, and edges as without smoothing, unless it asks for SSAA on purpose
+  - leave it, and leave the warning out of the page
+- [ ] test it on the default 2 vCPU and 4 GB. since yabplot's changes every figure fits, apart from cortical labels in 8 views as long as the image uses EGL (4.9 GB; 3.3 GB with xvfb)
+- [ ] more than 2 vCPU and 4 GB is probably not needed now: renders run one at a time, and the largest takes 3.3 GB with xvfb. ask serve@scilifelab.se only if people wait for each other
+- [ ] the atlases left out online (`HEAVY` in `atlases.py`): on 2 cores `xtract_medium` and `hcp1065_tiny` now take under 2 minutes, and the new `bundleseg_large` 2.5 minutes (it is not left out). a rule such as "left out above 2 minutes" would offer the first two and leave out `bundleseg_large`. `xtract_large`, `hcp1065_small` and `hcp1065_medium` were not measured
 - [ ] Serve's answer on visitors uploading their own files (asked with the registration)
 
 ### 2. easier to use, before the link is public
 
-- [ ] **A, small fixes**
-  - [ ] the figure of the previous file disappears when a new file is loaded
-  - [ ] the type follows the atlas the names look like (now "they look like aseg" while the type stays cortical)
-  - [ ] rows of a table with one column per region are called by the first column (`sub-01`), not "row 2"
-  - [ ] an example is drawn right away
-- [ ] **B, names and files**
-  - [ ] names written differently are renamed after the user confirms the full list. the renaming is part of the python code on the page
-  - [ ] FreeSurfer's names work: `lh_`/`rh_` and `_thickness`, `_area`, `_volume` (the tables of `aparcstats2table` and `asegstats2table`)
-  - [ ] the region names of the chosen atlas can be listed, and a csv with all names and an empty value column can be downloaded
-  - [ ] Excel files (`.xlsx`)
+- [x] **A, small fixes**
+  - [x] the figure of the previous file disappears when a new file is loaded
+  - [x] the type follows the atlas the names look like (now "they look like aseg" while the type stays cortical)
+  - [x] rows of a table with one column per region are called by the first column (`sub-01`), not "row 2"
+  - [x] an example is drawn right away
+- [x] **B, names and files**
+  - [x] names written differently are renamed after the user confirms the full list. the renaming is part of the python code on the page
+  - [x] FreeSurfer's names work: `lh_`/`rh_` and `_thickness`, `_area`, `_volume` (the tables of `aparcstats2table` and `asegstats2table`)
+  - [x] the region names of the chosen atlas can be listed, and a csv with all names and an empty value column can be downloaded
+  - [x] Excel files (`.xlsx`)
+  - [ ] open: `aparcstats2table` writes one table per hemisphere, so one upload fills one side. reading the lh and rh tables together would be new
 - [ ] 2-3 people try it with their own files while we watch, on the private Serve link
 - [ ] **C, layout**, changed by what we see then:
   - [ ] a first page that says what the app does, with a gallery of example figures
@@ -33,31 +39,34 @@ the plan, as agreed on 2026-12-15 and 16, then what we know about each topic. ho
   - [ ] presets for the views (all, lateral and medial, one side) instead of 8 checkboxes first
   - [ ] no python parameter names under the labels, as the code below the figure shows them
   - [ ] a rough time before plotting
-- [ ] **the 3D view in the chosen style**, as close to yabplot's figure as possible
-  - [ ] yabplot's light settings of each style (default, matte, sculpted, glossy) and flat, passed to the viewer
-  - [ ] the outlines: the export loses that only their far side is drawn, so `render.py` flips them first and the viewer draws them one-sided
-  - [ ] toon, soft and glass written again for three.js, and compared with yabplot's figures from the same camera until they look the same. a test keeps them the same
-  - [ ] sketch last, if at all: its drawing only fits one direction, and the style may be dropped
-- [ ] check that the licences of all atlases allow a public service. some are for non-commercial use only (see the licences in yabplot-data)
+- [x] **the 3D view in the chosen style**, as close to yabplot's figure as possible (how: [overview.md](overview.md))
+  - [x] yabplot's light settings of each style (default, matte, sculpted) and flat, passed to the viewer, read from the plotter
+  - [x] the outlines: the viewer hides the side that yabplot hides, so nothing has to be flipped
+  - [x] toon, soft and glass: yabplot's shader code is used as it is, and the images are the same from the same camera. a test keeps them the same
+  - [x] sketch: dropped from yabplot, together with glossy
+  - [x] checked on Linux (Docker, ARM and emulated Intel): the outlines of tubes merge as on the Mac, as VTK does the offset in its own shader, and the 3D view matches the figure there too. the brain that tract and voxelwise figures lost on Linux is back since yabplot 3cbff4a (see 4)
+- [x] check that the licences of all atlases allow a public service (2026-12-16, see "atlas licences" below)
+- [ ] decide on the atlases for non-commercial or research use only (Brainnetome, MuSus-100, and XTRACT from data v2): proposed is to keep them, mark them in the atlas menu, and ask Brainnetome and MuSus-100 for a written yes
+- [ ] a short "atlases and licences" note on the page: what to cite for the chosen atlas, and the HCP acknowledgment, as the 3D view sends meshes made from HCP data
 
 ### 3. public
 
-- [ ] yabplot's registry points at yabplot-data v2, as v1's subcortical meshes look blocky. a data release is enough, yabplot does not need a release for it. then run `atlases.py` (aal3 and Tian S1 names change) and the tests
+- [x] yabplot's registry points at yabplot-data v2, as v1's subcortical meshes look blocky (in `main`, merged into `web-app` on 2026-12-18; `atlases.py` run again: aal3, Tian S1 and XTRACT names changed, and 18 atlases are new)
 - [ ] make the app public on Serve, and link it from the docs and the README. an own domain is optional (a .org is about $11 a year)
 - [ ] the image is built again for every yabplot release, from the same commit, so code and atlases match. between releases it can be built from the branch for testing (see 5)
 
 ### 4. yabplot
 
-- [ ] PyVista's multisampling off for yabplot's screenshots. it halves every render without a graphics card. check tracts and the drawn styles first, and add it to `dev/known_issues.md`
-- [ ] less memory for cortical figures (4.5 GB, probably the 5x screenshot going through matplotlib). then the app would run on Serve's default 4 GB
-- [ ] when yabplot fixes them, remove the workarounds listed under "keeping up with yabplot"
+- [x] PyVista's multisampling off for yabplot's screenshots (3cbff4a): tract and voxelwise figures have their brain again on Linux without a graphics card. 'interactive' still uses it
+- [x] less memory for cortical figures (f746e2d): one picture with FXAA instead of 25 tiles, and sparse region masks. times and memory in [overview.md](overview.md)
+- [x] the app's workarounds removed on 2026-12-18 (the note about zeros in cortical plots, the subcortical `aal3` hidden for connectomes, matplotlib below 3.11)
 
 ### 5. keeping up with yabplot
 
 - [ ] decide if the app stays in the yabplot repo (and when it goes into main) or gets its own repo. this decides where the image is built
-- [ ] run `web/tests` in GitHub Actions. now only `tests/` is run there
-- [ ] a test that fails when a yabplot function has a parameter that the app neither shows nor leaves out on purpose
-- [ ] a line for the app in the release checklist: `atlases.py`, the image, a look at the online page
+- [x] run `web/tests` in GitHub Actions: `.github/workflows/web-tests.yml`, on pushes to `main` and `web-app` and pull requests that change `web/` or `yabplot/`
+- [x] a test that fails when a yabplot function has a parameter that the app neither shows nor leaves out on purpose (`LEFT_OUT` in `options.py`)
+- [x] a line for the app in the release checklist: in the README ("for a yabplot release"), as the repo has no checklist of its own. while the app is not in `main`, a release builds no image, as the release commit has no `web/`
 
 ### later
 
@@ -71,14 +80,36 @@ the plan, as agreed on 2026-12-15 and 16, then what we know about each topic. ho
 tried on 2026-12-15 as someone who does not use python, with the examples and with files such a person would have:
 
 - the examples work well: a figure in about 10 s, and the 3D view is fast
-- a results table with FreeSurfer's names (`lh_bankssts`) cannot be drawn: the plot button stays off, and the file has to be changed in another program. names like "Left Hippocampus" are the same
-- the tables of `aparcstats2table` are not recognised, as their columns are called `lh_bankssts_thickness`
-- Excel files are refused
-- after "use another file", the figure and code of the old file stay on the page
 - the first page is mostly empty. it does not say what the app is for or what a good file looks like
 - the suggestions and the type and atlas menus set the same thing, which is confusing
 - the options start with 8 view checkboxes, and every label has a python name under it
 - nothing says how long a figure will take, and reloading the page loses everything
+
+## atlas licences
+
+checked on 2026-12-16 against the licences in yabplot-data (`licenses/`), for the atlases of data v1 and v2. not legal advice.
+
+| atlases | licence | a free public service |
+|---|---|---|
+| `aal3`, `aal3_nocer` | GPL | yes |
+| `aparc`, `aseg`, `destrieux`, `dkt` | FreeSurfer (and BSD for `aparc`) | yes, with FreeSurfer's terms passed on |
+| `schaefer*` | BSD and MIT | yes |
+| `tian2020_s1`-`s4` | Melbourne Subcortex Atlas License | yes, publications must cite it |
+| `aan`, `cit168`, `diedrichsen2009`, `nettekoven2024_32`, `bundleseg` (v2) | CC0 or CC BY 4.0 | yes, with attribution |
+| `hcp1065_*`, and `xtract_*` of v1 (cut from HCP1065) | CC BY-SA 4.0 and HCP terms | yes, with attribution (`hcp1065` is not offered online anyway) |
+| brain surfaces, `nomedialwall`, `glasser` (v2) | HCP Open Access Data Use Terms (`nomedialwall`: HCP Pipelines, BSD-like) | yes: data may be passed on "under these same Data Use Terms", with HCP's acknowledgment |
+| `brainnetome`, `brainnetome_sc` | Brainnetome Center: free "for use for non-commercial purposes", with attribution and "share alike". written for researchers at universities and similar | probably, as the service is free and academic. but "share alike" is not defined and the terms say nothing about the public |
+| `musus100`, `musus100_dbn`, `musus100_tha` | no licence. the README: "authorized for research use only. No resources in this repo shall be used for commercial or business activity" | probably for research, but the service does not know what visitors use it for |
+| `xtract_*` of v2 | FSL licence (non-commercial) for the protocols, CC0 template | yes: FSL's commercial use is use "for which any financial return is received", and a free service gets none |
+
+so none of them rules out the service as it is planned (free, academic, run from a university). three are for non-commercial or research use only, and `xtract` joins them with data v2, before the app goes public.
+
+proposed:
+
+1. keep all three, and mark them in the atlas menu, e.g. "brainnetome (non-commercial use only)", with the licence one click away. visitors then know before they put a figure in something commercial.
+2. a short note under the figure with what to cite for the chosen atlas, from yabplot-data's `LICENSE.md`. the HCP acknowledgment goes there too, as the 3D view sends meshes made from HCP data to the browser (the figure alone would not need it).
+3. ask the Brainnetome Center (Lingzhong Fan) and the MuSus-100 authors for a written yes to a free public service. if one says no, leave that atlas out of `--online`, as is done for the heavy ones in `atlases.py`.
+4. nothing to ask for XTRACT: FSL ties commercial use to a financial return. that changes if the service ever charges, or is paid for by a company.
 
 ## online, without installing
 
@@ -97,7 +128,7 @@ what has to be done by hand:
 | when yabplot changes | do this in `web/` |
 |---|---|
 | the atlas registry (e.g. data v2) | run `atlases.py`. without it the app still works, but downloads every changed atlas to read its names |
-| a new parameter | add it to `CONTROLS` in `options.py`, otherwise nobody sees it |
+| a new parameter | add it to `CONTROLS` in `options.py`, or to `LEFT_OUT` with the reason. the tests fail until it is in one of them |
 | a renamed or removed parameter | `options.py`. the tests fail until it is done |
 | a new style or other choice | the lists in `options.py`, such as `STYLES`. the tests do not notice this |
 | a new plot function | `options.py`, `detect.py`, and an example in `samples.py` |
@@ -105,8 +136,4 @@ what has to be done by hand:
 
 the app also uses parts of yabplot that are not in the main namespace and could change without notice: `yabplot.data.GOODBOY`, `yabplot.data.get_surface_paths`, `yabplot.scene.get_view_configs`, `yabplot.mesh.load_bmesh` and `yabplot.utils.array_to_gifti`.
 
-can be removed once yabplot is fixed:
-
-- the note about zeros in cortical plots (`match` in `detect.py`)
-- the rule that hides the subcortical `aal3` for connectomes (`atlases_for` in `detect.py`)
-- matplotlib below 3.11 (`pyproject.toml`). 3.11 is much slower with yabplot's large images
+the app has no workarounds for yabplot bugs left. the last three (a note about zeros in cortical plots, the subcortical `aal3` hidden for connectomes, matplotlib below 3.11) went on 2026-12-18, when yabplot had fixed them. a new one goes here, with what to remove once yabplot is fixed.

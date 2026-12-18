@@ -18,12 +18,12 @@ this opens http://127.0.0.1:8000. use `--port` for another port and `--no-browse
 
 | file | plots |
 |---|---|
-| table with one value per region or tract (`.csv`, `.tsv`, `.txt`, `.npy`) | cortical, subcortical, tracts |
-| square matrix (`.csv`, `.tsv`, `.txt`, `.npy`) | connectome |
+| table with one value per region or tract (`.csv`, `.tsv`, `.txt`, `.xlsx`, `.npy`) | cortical, subcortical, tracts |
+| square matrix (`.csv`, `.tsv`, `.txt`, `.xlsx`, `.npy`) | connectome |
 | volume (`.nii`, `.nii.gz`) | voxelwise, vertexwise (`project_vol2surf`), tracts (`project_vol2tract_atlas`) |
 | surface values, left and right together (`.gii`, `.gii.gz`) | vertexwise |
 
-names must be written as in the atlas. names that do not match are listed and left out. without names, the rows must be in the order of `yab.get_atlas_regions`. surface values that are not on the built-in brains (32492 vertices per hemisphere) need their `.surf.gii` files too.
+names written differently from the atlas (`lh_bankssts_thickness`, `Left Thalamus`) can be renamed after you check the list, and the renaming is part of the python code. other names that do not match are listed and left out. the names of every atlas can be listed on the page, and downloaded as a csv to fill in. of an Excel file, the first sheet with data is read. without names, the rows must be in the order of `yab.get_atlas_regions`. surface values that are not on the built-in brains (32492 vertices per hemisphere) need their `.surf.gii` files too.
 
 not included: custom atlases, a background brain from a mask (`load_nii_as_mesh`), `.tsf` files, `plot_regions_separately`, and styles for single region borders.
 
@@ -36,7 +36,7 @@ not included: custom atlases, a background brain from a mask (`load_nii_as_mesh`
 
 a render counts as failed if the graphics card was reset or an atlas file could not be loaded, as parts of the figure can be missing then.
 
-the 3D view is yabplot's scene exported with `export_gltf` and shown with three.js. it is always in the default style, and there is none for voxelwise plots, as the export loses the order in which their layers are drawn.
+the 3D view is yabplot's scene exported with `export_gltf` and shown with three.js, lit and shaded as in the figure. there is no 3D view for voxelwise plots, as the export loses the order in which their layers are drawn.
 
 uploads and figures are kept in a temporary folder. they are deleted after an hour without use, and when the server stops.
 
@@ -44,8 +44,17 @@ uploads and figures are kept in a temporary folder. they are deleted after an ho
 
 ```bash
 uv run --project web pytest web/tests     # tests
+uv run --project web playwright install chromium   # once, for the test of the 3D view (skipped without it)
 uv run --project web web/atlases.py       # rebuild atlases.json after a change of yabplot's registry
 ```
+
+`.github/workflows/web-tests.yml` runs these tests on GitHub for every change of `web/` or `yabplot/`.
+
+### for a yabplot release
+
+1. if the atlas registry changed: run `atlases.py` and commit `atlases.json` before the release, so that the image of the release has the right names
+2. the web tests pass on the release commit
+3. after the release: `web-image.yml` built and published `ghcr.io/teanijarv/yabplot-web` with the version, the app on Serve runs that image, and the online page draws an example
 
 `static/vendor/` holds three.js 0.180.0 (MIT) and `static/fonts/` Roboto and Roboto Mono (OFL), so the page needs no other servers.
 
@@ -60,6 +69,6 @@ docker build -f web/Dockerfile -t yabplot-web .
 docker run -p 8000:8000 yabplot-web     # then open http://localhost:8000
 ```
 
-it runs as user 1000 on port 8000, as SciLifeLab Serve asks. without a graphics card a figure takes 20-70 s on 2 cores and up to 5 GB of memory (more in [docs/overview.md](docs/overview.md)). with 4 GB, cortical figures need 4 views or fewer. a render that runs out of memory is stopped, and the server keeps running.
+it runs as user 1000 on port 8000, as SciLifeLab Serve asks. without a graphics card a figure takes 10-30 s on 2 cores and up to 3 GB of memory, tract figures 30 s to 2.5 minutes (more in [docs/overview.md](docs/overview.md)). with 4 GB, labels on a cortical figure with 8 views run out of memory. a render that runs out of memory is stopped, and the server keeps running.
 
 `.github/workflows/web-image.yml` builds the image for Intel/AMD, checks that it draws figures with 2 cores and 4 GB, and publishes it as `ghcr.io/teanijarv/yabplot-web`: tagged with the version and `latest` for a release, and `web-app` for a push to that branch.

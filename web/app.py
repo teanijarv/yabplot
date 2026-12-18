@@ -20,7 +20,7 @@ from pathlib import Path
 
 import yabplot as yab
 from fastapi import FastAPI, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -77,7 +77,9 @@ class Settings(BaseModel):
     upload: str | None = None
     plot: str
     atlas: str | None = None
+    category: str | None = None  # for an atlas name that is both cortical and subcortical (aal3)
     column: int | None = None
+    rename: bool = False  # the user agreed to rename names that are written differently
     options: dict = {}
     source: dict = {}
     scene: bool = False
@@ -99,10 +101,12 @@ def describe_upload(folder, names):
     info = detect.read_files(folder, names)
     (folder / '.info.json').write_text(json.dumps(info))
     suggestions = [] if info.get('needs') else detect.suggest(folder, info)
+    # without a suggestion, the plot and atlas that the file looks closest to
+    closest = {} if suggestions or info.get('needs') else detect.no_suggestion(info)
     return {'upload': folder.name, 'files': names, 'kind': info['kind'], 'summary': detect.summary(info),
             'plots': detect.plots_for(info), 'columns': info.get('value_columns', []), 'suggestions': suggestions,
             'builtin_mesh': bool(info.get('builtin_mesh')), 'needs': info.get('needs'),
-            'problem': None if suggestions or info.get('needs') else detect.no_suggestion(info)}
+            'problem': closest.get('problem'), 'closest': {k: closest[k] for k in ('plot', 'atlas', 'category')} if 'plot' in closest else None}
 
 
 def new_folder():
@@ -123,10 +127,7 @@ def clean_name(name):
 def get_options():
     offered = {c: [{'name': a, 'regions': len(r)} for _, a, r in all_atlases([c])]
                for c in ('cortical', 'subcortical', 'tracts')}
-    # only the atlases that each plot can draw
-    drawable = {p: {c: [a for k, a, _ in detect.atlases_for(p) if k == c] for c in options.CATEGORIES[p]}
-                for p in options.CATEGORIES}
-    return {**options.describe(), 'atlases': offered, 'drawable': drawable,
+    return {**options.describe(), 'atlases': offered, 'categories': options.CATEGORIES,
             'online': app.state.online, 'max_upload': limits()['max_upload'],
             'default_atlas': options.DEFAULT_ATLAS, 'types': detect.TYPES, 'version': yab.__version__,
             'samples': [{'name': n, 'text': text} for n, (_, text) in SAMPLES.items()]}
@@ -166,6 +167,27 @@ def sample(name: str):
     return describe_upload(folder, SAMPLES[name][0](folder))
 
 
+def atlas_regions(plot, atlas, category):
+    if plot not in options.CATEGORIES: raise HTTPException(404, 'this plot has no atlas.')
+    try: category = detect.category_of(plot, atlas, category)
+    except detect.FileError as e: raise HTTPException(404, str(e)) from None
+    return category, atlases.regions(category, atlas)
+
+
+@app.get('/api/atlas/{plot}/{atlas}')
+def atlas_names(plot: str, atlas: str, category: str | None = None):
+    return atlas_regions(plot, atlas, category)[1]
+
+
+@app.get('/api/atlas/{plot}/{atlas}/template.csv')
+def atlas_template(plot: str, atlas: str, category: str | None = None):
+    """A table with every name of the atlas and an empty column for the values."""
+    category, names = atlas_regions(plot, atlas, category)
+    lines = ['tract,value' if category == 'tracts' else 'region,value'] + [f'{n},' for n in names]
+    return Response('\n'.join(lines) + '\n', media_type='text/csv',
+                    headers={'Content-Disposition': f'attachment; filename="{atlas}_template.csv"'})
+
+
 @app.get('/api/upload/{id}/{name}')
 def get_file(id: str, name: str):
     folder = upload_folder(id)
@@ -185,7 +207,7 @@ def check_settings(s):
         raise HTTPException(422, f'a {s.plot} plot needs a file.')
     if s.plot in options.CATEGORIES:
         s.atlas = s.atlas or options.DEFAULT_ATLAS[s.plot]
-        try: detect.category_of(s.plot, s.atlas)
+        try: s.category = detect.category_of(s.plot, s.atlas, s.category)
         except detect.FileError as e: raise HTTPException(422, str(e)) from None
     return folder, info
 
@@ -195,22 +217,22 @@ def match(s: Settings):
     """How the file fits the chosen plot and atlas."""
     folder, info = check_settings(s)
     if not info: return None
-    return detect.match(folder, info, s.plot, s.atlas, s.column)
+    return detect.match(folder, info, s.plot, s.atlas, s.column, s.rename, s.category)
 
 
 @app.post('/api/render')
 async def render(s: Settings):
     folder, info = check_settings(s)
-    fit = await asyncio.to_thread(detect.match, folder, info, s.plot, s.atlas, s.column) if info else None
+    fit = await asyncio.to_thread(detect.match, folder, info, s.plot, s.atlas, s.column, s.rename, s.category) if info else None
     if fit and fit['error']: raise HTTPException(422, fit['error'])
     if s.scene and s.plot == 'voxelwise': raise HTTPException(422, 'there is no 3D view for voxelwise plots.')
     if app.state.queue.busy(): raise HTTPException(503, 'many figures are waiting already. try again in a minute.')
-    try: code = options.python_code(s.plot, s.atlas, info, fit, s.options, s.source, s.column, view3d=s.scene)
+    try: code = options.python_code(s.plot, s.atlas, info, fit, s.options, s.source, s.column, s.scene, s.category)
     except (ValueError, TypeError, KeyError) as e: raise HTTPException(422, str(e)) from None
     # what yabplot may have to download first
     bmesh = s.source.get('surface') or s.options.get('bmesh') or s.options.get('bmesh_type') or 'midthickness'
     resources = [f'bmesh-{bmesh}'] if bmesh in options.BMESHES else []
-    if s.plot in options.CATEGORIES: resources.insert(0, f'{detect.category_of(s.plot, s.atlas)}-{s.atlas}')
+    if s.plot in options.CATEGORIES: resources.insert(0, f'{s.category}-{s.atlas}')
     job = app.state.queue.add('scene' if s.scene else 'figure', code, [folder / n for n in info['files']] if info else [], resources)
     return {**app.state.queue.status(job), 'code': code}
 

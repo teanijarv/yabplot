@@ -3,13 +3,15 @@
 const $ = id => document.getElementById(id)
 let opts                 // what the server offers: plots, controls, atlases, colormaps
 let file = null          // description of the uploaded file
-let chosen = {}          // plot, atlas, column
+let chosen = {}          // plot, atlas and its category, column, and whether names are renamed
 let values = {}          // changed options, per plot
 let source = {}          // changed settings of the steps before the plot
 let start = {}           // what "back to defaults" goes back to
 let drawn = null         // the figure on the page: {settings, key}
 let sceneKey = null      // settings the 3D view was made for
 let job = null
+let drawNext = false     // draw as soon as the file fits, for the examples
+let shown = 0            // counts the files shown, so that a figure of an earlier one is not put on the page
 
 // creates an element: el('p', {class: 'quiet'}, 'text', child)
 function el(tag, attrs = {}, ...children) {
@@ -35,12 +37,13 @@ const post = (path, data) => api(path, {method: 'POST', headers: {'Content-Type'
 
 // ---------- data ----------
 
-async function load(request, text) {
+async function load(request, text, draw = false) {
   $('upload-message').className = 'quiet'
   $('upload-message').textContent = text
   try {
     file = await request
     $('upload-message').textContent = ''
+    drawNext = draw
     showFile()
   } catch (e) {
     $('upload-message').className = 'bad'
@@ -57,6 +60,7 @@ function upload(files, addTo) {
 }
 
 function showFile() {
+  clearResult()
   $('start').hidden = true
   $('loaded').hidden = false
   $('file-names').replaceChildren(...(file?.files ?? []).flatMap((name, i) =>
@@ -76,8 +80,7 @@ function showFile() {
   $('plot').replaceChildren(...plots.map(p => el('option', {value: p}, p)))
   $('plot-section').hidden = $('options-section').hidden = $('actions').hidden = false
   showSuggestions()
-  if (file?.suggestions.length) choose(file.suggestions[0])
-  else choose({plot: plots[0]})
+  choose(file?.suggestions[0] ?? file?.closest ?? {plot: plots[0]})
 }
 
 function showSuggestions() {
@@ -95,6 +98,8 @@ function showSuggestions() {
 function choose(suggestion) {
   chosen.plot = suggestion.plot
   chosen.atlas = suggestion.atlas ?? null
+  chosen.category = suggestion.category ?? null
+  chosen.rename = false
   start = suggestion
   values[chosen.plot] = {...start.options}
   source = {...start.source}
@@ -105,16 +110,34 @@ function choose(suggestion) {
 }
 
 function showAtlases() {
-  const drawable = opts.drawable[chosen.plot]
-  $('atlas-field').hidden = !drawable
-  if (!drawable) return
-  const categories = Object.keys(drawable)
+  const categories = opts.categories[chosen.plot]
+  $('atlas-field').hidden = $('atlas-names').hidden = !categories
+  if (!categories) return
+  // the category is part of the value, as aal3 is cortical and subcortical
   $('atlas').replaceChildren(...categories.map(c => {
-    const items = opts.atlases[c].filter(a => drawable[c].includes(a.name)).map(a => el('option', {value: a.name}, `${a.name} (${a.regions})`))
+    const items = opts.atlases[c].map(a => el('option', {value: `${c}/${a.name}`}, `${a.name} (${a.regions})`))
     return categories.length > 1 ? el('optgroup', {label: c}, ...items) : items
   }).flat())
   chosen.atlas ??= opts.default_atlas[chosen.plot]
-  $('atlas').value = chosen.atlas
+  chosen.category ??= categories.find(c => opts.atlases[c].some(a => a.name === chosen.atlas))
+  $('atlas').value = `${chosen.category}/${chosen.atlas}`
+  showAtlasNames()
+}
+
+// the names of the atlas, read when the list is opened
+function showAtlasNames() {
+  const box = $('atlas-names'), path = `atlas/${chosen.plot}/${encodeURIComponent(chosen.atlas)}`, query = `?category=${chosen.category}`
+  const unit = chosen.plot === 'tracts' ? 'tract' : 'region'
+  box.open = false
+  box.querySelector('summary').textContent = `${unit} names of ${chosen.atlas}`
+  box.querySelector('ul').replaceChildren()
+  $('template').href = `api/${path}/template.csv${query}`
+  box.ontoggle = async () => {
+    const list = box.querySelector('ul')
+    if (!box.open || list.childElementCount) return
+    try { list.replaceChildren(...(await api(path + query)).map(n => el('li', {}, n))) }
+    catch (e) { list.replaceChildren(el('li', {class: 'bad'}, e.message)) }
+  }
 }
 
 // how the names or rows of the file fit the atlas
@@ -124,13 +147,21 @@ async function showMatch() {
   const box = $('match')
   if (!file) { box.replaceChildren(); $('render').disabled = !!job; return }
   let m
-  try { m = await post('match', settings()) } catch (e) { m = {error: e.message, notes: [], unknown: [], missing: []} }
+  try { m = await post('match', settings()) } catch (e) { m = {error: e.message, notes: [], unknown: [], missing: [], renames: []} }
   if (request !== matchRequest) return  // a newer one is on its way
   box.replaceChildren()
   if (m.error) box.append(el('p', {class: 'bad'}, m.error))
   for (const note of m.notes) box.append(el('p', {class: 'warn'}, note))
   const unit = chosen.plot === 'tracts' ? 'tract' : 'region'
   const count = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`
+  const rename = on => () => { chosen.rename = on; changed() }
+  const pairs = () => el('ul', {}, ...m.renames.map(r => el('li', {}, `${r.name} → ${r.to}`)))
+  if (m.renamed) box.append(el('details', {},
+    el('summary', {}, `${count(m.renames.length, 'name')} renamed as in ${chosen.atlas}`), pairs(),
+    el('button', {type: 'button', class: 'link', onclick: rename(false)}, 'undo')))
+  else if (m.renames.length) box.append(el('div', {class: 'rename'},
+    el('p', {}, `${count(m.renames.length, 'name')} ${m.renames.length === 1 ? 'is' : 'are'} written differently in ${chosen.atlas}, and left out unless renamed:`),
+    pairs(), el('button', {type: 'button', onclick: rename(true)}, 'rename')))
   if (m.unknown.length) box.append(el('details', {open: true},
     el('summary', {}, `${count(m.unknown.length, 'name')} not in ${chosen.atlas}, left out`),
     el('ul', {}, ...m.unknown.map(u => el('li', {}, u.name + (u.hint ? ` (${u.hint}?)` : ''))))))
@@ -139,6 +170,8 @@ async function showMatch() {
     el('ul', {}, ...m.missing.map(r => el('li', {}, r)))))
   $('render').dataset.blocked = m.error ? 'yes' : ''
   $('render').disabled = !!m.error || !!job
+  if (drawNext && !m.error && !job) render()
+  drawNext = false
 }
 
 // ---------- options ----------
@@ -152,9 +185,9 @@ function visibleControls() {
   let before = opts.sources[sourceKind()] ?? []
   // values that are on the surface already are not sampled
   if (file?.kind === 'gifti') before = before.filter(c => c.param === 'surface')
-  const labels = values[chosen.plot]?.lut === 'auto'
-  const own = opts.plots[chosen.plot].controls.filter(c => (!c.when || c.when === when)
-    && !(labels && ['cmap', 'vminmax'].includes(c.param)))
+  const now = values[chosen.plot] ?? {}
+  const own = opts.plots[chosen.plot].controls.filter(c => (!c.when || c.when === when) && (!c.needs || now[c.needs])
+    && !(now.lut === 'auto' && ['cmap', 'vminmax'].includes(c.param)))
   return [...before.map(c => ({...c, store: source})), ...own.map(c => ({...c, store: values[chosen.plot]}))]
 }
 
@@ -164,7 +197,7 @@ function showControls() {
   const field = c => {
     const set = v => {
       c.store[c.param] = v
-      if (c.param === 'lut') showControls()
+      if (c.param === 'lut' || opts.plots[chosen.plot].controls.some(o => o.needs === c.param)) showControls()
       changed()
     }
     const value = c.param in c.store ? c.store[c.param] : c.default
@@ -267,8 +300,8 @@ const widgets = {
 
 // ---------- rendering ----------
 
-const settings = () => ({upload: file?.upload ?? null, plot: chosen.plot, atlas: chosen.atlas, column: chosen.column,
-  options: values[chosen.plot] ?? {}, source})
+const settings = () => ({upload: file?.upload ?? null, plot: chosen.plot, atlas: chosen.atlas, category: chosen.category,
+  column: chosen.column, rename: chosen.rename, options: values[chosen.plot] ?? {}, source})
 
 let matchTimer
 let matchKey
@@ -276,7 +309,7 @@ function changed() {
   const s = settings()
   $('stale').hidden = !drawn || drawn.key === JSON.stringify(s)
   // only these decide how the file fits
-  const key = JSON.stringify([s.upload, s.plot, s.atlas, s.column])
+  const key = JSON.stringify([s.upload, s.plot, s.atlas, s.category, s.column, s.rename])
   if (key === matchKey) return
   matchKey = key
   clearTimeout(matchTimer)
@@ -314,9 +347,10 @@ async function run(request, kind) {
 
 async function render() {
   if (job) return
-  const request = settings(), key = JSON.stringify(request)
+  const request = settings(), key = JSON.stringify(request), now = shown
   try {
     const result = await run(request, 'figure')
+    if (now !== shown) return
     if (result.state === 'cancelled') { $('progress').textContent = 'cancelled'; return }
     if (result.state === 'failed') return setError(result.error, render)
     const url = `api/jobs/${result.id}/output`
@@ -334,12 +368,26 @@ async function render() {
   } catch (e) { setError(e.message) }
 }
 
+// the figure, 3D view and code of an earlier file
+function clearResult() {
+  shown++
+  if (job) api(`jobs/${job.id}`, {method: 'DELETE'})
+  drawn = sceneKey = null
+  setError(null)
+  $('figure').className = ''
+  $('figure').replaceChildren(el('p', {class: 'quiet'}, 'the figure will be shown here.'))
+  $('scene').replaceChildren()
+  $('warnings').replaceChildren()
+  $('code-section').hidden = $('tabs').hidden = $('stale').hidden = true
+  openTab('figure')
+}
+
 function openTab(name) {
   for (const t of ['figure', 'scene']) {
     $('tab-' + t).setAttribute('aria-selected', t === name)
     $(t).hidden = t !== name
   }
-  if (name === 'scene' && sceneKey !== drawn.key) renderScene()
+  if (name === 'scene' && drawn && sceneKey !== drawn.key) renderScene()
 }
 
 async function renderScene() {
@@ -353,7 +401,7 @@ async function renderScene() {
       return result.state === 'failed' ? setError(result.error) : null
     }
     const {showScene} = await import('./viewer.js')
-    await showScene($('scene'), `api/jobs/${result.id}/output`)
+    await showScene($('scene'), `api/jobs/${result.id}/output`, {note: 'drag to rotate, scroll to zoom. the color bar is in the figure.'})
     sceneKey = key
   } catch (e) { openTab('figure'); setError(e.message) }
 }
@@ -373,6 +421,7 @@ $('file').onchange = e => upload(e.target.files)
 $('add').onchange = e => upload(e.target.files, file.upload)
 $('no-data').onclick = () => { file = null; $('upload-message').textContent = ''; showFile() }
 $('reset').onclick = () => {
+  clearResult()
   file = null
   matchKey = null
   $('start').hidden = false
@@ -385,10 +434,12 @@ $('plot').onchange = e => {
   for (const r of document.getElementsByName('suggestion')) r.checked = !!fitting && file.suggestions[r.value] === fitting
 }
 $('atlas').onchange = e => {
-  chosen.atlas = e.target.value
+  [chosen.category, chosen.atlas] = e.target.value.split('/')
+  chosen.rename = false
+  showAtlasNames()
   for (const r of document.getElementsByName('suggestion')) {
     const s = file.suggestions[r.value]
-    r.checked = s.plot === chosen.plot && s.atlas === chosen.atlas
+    r.checked = s.plot === chosen.plot && s.atlas === chosen.atlas && s.category === chosen.category
   }
   changed()
 }
@@ -415,6 +466,6 @@ try {
   $('privacy').textContent = `files up to ${opts.max_upload / 1e6} MB. they are kept on this server while you work, and deleted `
     + 'after an hour. do not upload anything that could identify a person.'
   $('samples').replaceChildren(...opts.samples.map(s => el('li', {},
-    el('button', {type: 'button', class: 'link', onclick: () => load(api(`sample/${encodeURIComponent(s.name)}`, {method: 'POST'}), 'making the example ...')}, s.name),
+    el('button', {type: 'button', class: 'link', onclick: () => load(api(`sample/${encodeURIComponent(s.name)}`, {method: 'POST'}), 'making the example ...', true)}, s.name),
     el('small', {}, s.text))))
 } catch (e) { setError(e.message) }

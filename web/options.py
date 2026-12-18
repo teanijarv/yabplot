@@ -27,7 +27,7 @@ CATEGORIES = {'cortical': ['cortical'], 'subcortical': ['subcortical'], 'tracts'
 DEFAULT_ATLAS = {'cortical': 'aparc', 'subcortical': 'aseg', 'tracts': 'xtract_tiny', 'connectome': 'aparc'}
 
 VIEWS = list(get_view_configs(None))
-STYLES = ['default', 'matte', 'glossy', 'sculpted', 'soft', 'flat', 'toon', 'sketch']
+STYLES = ['default', 'matte', 'sculpted', 'soft', 'flat', 'toon']
 BMESHES = yab.get_available_resources('bmesh')
 # a volume can only be sampled where the cortex really is, so not on the inflated meshes
 ANATOMICAL = [b for b in BMESHES if 'inflated' not in b]
@@ -55,13 +55,20 @@ def _camera():
     return [control('views', 'views', 'views'),
             control('layout', 'pair', 'layout', names=['rows', 'columns'], integer=True, min=1, max=8, more=True),
             control('figsize', 'pair', 'figure size, inches', names=['width', 'height'], min=1, max=40, more=True),
-            control('zoom', 'number', 'zoom', min=0.1, max=10, step=0.1, more=True)]
+            control('zoom', 'number', 'zoom', min=0.1, max=10, step=0.1, more=True),
+            control('cbar', 'choice', 'color bar', choices=[True, False, 'hidden'], names=['on', 'off', 'off, keep its room'],
+                    more=True, when='data')]
 
 
 def _look():
     return [control('style', 'choice', 'style', choices=STYLES),
             control('outline', 'choice', 'outline', choices=[None, True, False], more=True,
                     names=['set by style', 'on', 'off'])]
+
+
+def _labels(label, when=None):
+    return [control('labels', 'choice', label, choices=[None, True], names=['off', 'on'], when=when),
+            control('label_style', 'choice', 'label style', choices=['callouts', 'names', 'numbers'], needs='labels')]
 
 
 def _brain(param='bmesh', none=True):
@@ -72,7 +79,7 @@ def _brain(param='bmesh', none=True):
             control('bmesh_style', 'choice', 'brain style', choices=['default', 'glass'], more=True)]
 
 
-# 'when' limits a control to figures with or without data
+# 'when' limits a control to figures with or without data, 'needs' to figures where another control is on
 CONTROLS = {
     'cortical': [
         control('cmap', 'cmap', 'colormap', when='data'),
@@ -80,6 +87,7 @@ CONTROLS = {
         *_camera(), *_look(),
         control('bmesh', 'choice', 'brain surface', choices=BMESHES),
         control('contours', 'contours', 'region borders'),
+        *_labels('region names'),
         control('nan_color', 'color', 'color of no data', more=True),
         control('proc_vertices', 'choice', 'region edges', choices=['sharp', 'blur', None],
                 names=['sharp', 'blur', 'as is'], more=True, when='data'),
@@ -87,7 +95,7 @@ CONTROLS = {
     'subcortical': [
         control('cmap', 'cmap', 'colormap'),
         control('vminmax', 'limits', 'color limits', when='data'),
-        *_camera(), *_look(), *_brain(),
+        *_camera(), *_look(), *_labels('region names'), *_brain(),
         control('nan_color', 'color', 'color of no data', more=True, when='data'),
         control('nan_alpha', 'number', 'opacity of no data', min=0, max=1, step=0.05, more=True, when='data'),
         control('shared_hemisphere_colors', 'bool', 'same colors left and right', when='nodata'),
@@ -98,7 +106,7 @@ CONTROLS = {
         control('cmap', 'cmap', 'colormap', when='data'),
         control('vminmax', 'limits', 'color limits', when='data'),
         control('orientation_coloring', 'bool', 'color by direction', when='nodata'),
-        *_camera(), *_look(), *_brain(),
+        *_camera(), *_look(), *_labels('tract names'), *_brain(),
         control('alpha', 'number', 'tract opacity', min=0, max=1, step=0.05, more=True),
         control('tract_kwargs', 'line_width', 'streamline width', min=0.1, max=20, step=0.1, more=True),
         control('nan_color', 'color', 'color of no data', more=True, when='data'),
@@ -109,7 +117,7 @@ CONTROLS = {
         control('edge_cmap', 'cmap', 'edge colormap', when='data'),
         control('edge_vminmax', 'limits', 'edge color limits', when='data'),
         control('directed', 'bool', 'directed', when='data'),
-        *_camera(), *_look(), *_brain('bmesh_type', none=False),
+        *_camera(), *_look(), *_labels('node names', when='data'), *_brain('bmesh_type', none=False),
         control('edge_color', 'color', 'one color for all edges', optional=True, more=True, when='data'),
         control('edge_alpha', 'number', 'edge opacity', min=0, max=1, step=0.05, more=True, when='data'),
         control('edge_thickness', 'word_or_number', 'edge thickness', word='weight', min=0, max=20, more=True,
@@ -132,7 +140,7 @@ CONTROLS = {
         control('threshold', 'threshold', 'threshold'),
         control('cmap', 'cmap', 'colormap'),
         control('vminmax', 'limits', 'color limits'),
-        *_camera(), *_look(), *_brain(),
+        *_camera(), *_look(), *_labels('cluster peaks'), *_brain(),
         control('ignore_bmesh', 'bool', 'draw data over the brain'),
         control('n_levels', 'number', 'number of surfaces', integer=True, min=1, max=100, step=1, more=True),
         control('blur_sigma', 'number', 'blur, voxels', min=0, max=10, step=0.1, more=True),
@@ -152,6 +160,19 @@ SOURCE_CONTROLS = {
     'tracts': [
         control('interpolation', 'choice', 'interpolation', choices=INTERPOLATIONS, function='project_vol2tract_atlas'),
     ],
+}
+
+
+# the parameters that are not controls. the tests fail on a parameter of yabplot that is neither a control nor here,
+# so that a new one is not missed
+SET_BY_APP = {'data', 'matrix', 'lh', 'rh', 'scalars', 'nii_path', 'atlas', 'display_type', 'export_path',
+              'category'}  # of plot_connectome, for aal3
+LEFT_OUT = {
+    'ax', 'cbar_kwargs',  # the app saves the whole figure, with yabplot's color bar
+    'custom_atlas_path', 'custom_atlas_proc', 'plot_regions_separately',  # not included (README)
+    'proc_vertices',  # of plot_vertexwise: only used for labels, where its default fits. a control for cortical
+    'label_kwargs', 'min_cluster_size',  # the look of the labels and which clusters get one: the defaults fit
+    'labels', 'label_style',  # of plot_vertexwise: they only write the numbers of a lut. controls for the others
 }
 
 
@@ -289,6 +310,8 @@ def arguments(plot, options, has_data):
     if 'lut' in args:
         args.pop('cmap', None)
         args.pop('vminmax', None)
+    for ctl in CONTROLS[plot]:
+        if ctl.get('needs') and not args.get(ctl['needs']): args.pop(ctl['param'], None)
     n_views = len(args.get('views') or VIEWS)
     if args.get('layout') and math.prod(args['layout']) < n_views:
         rows, cols = args['layout']
@@ -316,21 +339,33 @@ def _call(name, args, kwargs, width=100):
 
 def _table_code(info, how, column):
     """Code that reads a table and turns it into `data`."""
-    lines = [f"table = pd.read_csv({_csv_args(info)})"]
+    lines = [f"table = {_read_call(info)}"]
     if how == 'wide':
-        return lines + [f"data = table.select_dtypes('number').iloc[{column}].to_dict()"]
+        label = next(c['label'] for c in info['value_columns'] if c['index'] == column)
+        return lines + [f"data = table.select_dtypes('number').iloc[{column}].to_dict()  # {label}"]
     col = lambda i: f'table[{info["columns"][i]!r}]'
     if how == 'name':
         return lines + [f"data = dict(zip({col(info['name_column'])}, {col(column)}))"]
     return lines + [f'data = {col(column)}.to_numpy()']
 
 
-def _csv_args(info):
-    args = [repr(info['files'][0])]
-    return ', '.join(args + [f'{k}={v!r}' for k, v in info['read'].items()])
+def _rename_code(match, data):
+    """Code that gives the names of the file the names of the atlas, if the user asked for it."""
+    if not match or not match.get('renamed'): return []
+    pairs = ''.join(f"    {r['name']!r}: {r['to']!r},\n" for r in match['renames'])
+    rename = ('matrix = matrix.rename(index=rename, columns=rename)' if data == 'matrix'
+              else 'data = {rename.get(name, name): value for name, value in data.items()}')
+    return ['', '# the names in the file, as yabplot calls them', 'rename = {\n' + pairs + '}', rename]
 
 
-def python_code(plot, atlas, info, match, options, source=None, column=None, view3d=False):
+def _read_call(info):
+    """How pandas reads the table."""
+    args = ', '.join([repr(info['files'][0])] + [f'{k}={v!r}' for k, v in info['read'].items()])
+    if info['files'][0].lower().endswith('.xlsx'): return f'pd.read_excel({args})  # needs openpyxl'
+    return f'pd.read_csv({args})'
+
+
+def python_code(plot, atlas, info, match, options, source=None, column=None, view3d=False, category=None):
     """The script that draws the figure. With view3d it leaves a pyvista plotter in `plotter` instead."""
     source = source or {}
     kwargs, imports, lines, args = {}, set(), [], []
@@ -366,13 +401,14 @@ def python_code(plot, atlas, info, match, options, source=None, column=None, vie
             lines.append(f"matrix = np.load({info['files'][0]!r})")
             values_of = 'matrix'
         else:
-            lines.append(f'matrix = pd.read_csv({_csv_args(info)})')
+            lines.append(f'matrix = {_read_call(info)}')
             values_of = 'matrix.to_numpy()'
         imports.add('import pandas as pd')
         if match['how'] == 'name':
             # one side is enough to know the labels
             if not info['row_labels']: lines.append('matrix.index = matrix.columns')
             if not info['column_labels']: lines.append('matrix.columns = matrix.index')
+            lines += _rename_code(match, 'matrix')
         else:
             lines.append(f'regions = yab.get_atlas_regions({atlas!r}, {match["category"]!r})')
             lines.append(f'matrix = pd.DataFrame({values_of}, index=regions, columns=regions)')
@@ -387,14 +423,17 @@ def python_code(plot, atlas, info, match, options, source=None, column=None, vie
             lines.append(f"data = np.load({info['files'][0]!r}).ravel()")
         else:
             imports.add('import pandas as pd')
-            lines += _table_code(info, match['how'], column)
+            lines += _table_code(info, match['how'], column) + _rename_code(match, 'data')
         kwargs['data'] = 'data'
 
     if plot in CATEGORIES: kwargs['atlas'] = repr(atlas)
+    if plot == 'connectome' and all(atlas in yab.get_available_resources(c) for c in CATEGORIES[plot]):
+        kwargs['category'] = repr(category)
     plot_args = arguments(plot, options, has_data=bool(info))
     if view3d:
-        # shaders, outlines and sketches cannot be exported
-        for k in ('style', 'outline', 'bmesh_style', 'layout', 'figsize'): plot_args.pop(k, None)
+        # the 3D view has neither a color bar nor labels
+        for k in ('layout', 'figsize', 'cbar', 'labels', 'label_style'): plot_args.pop(k, None)
+        # a view that shows both sides
         plot_args.update(views=['superior'], display_type='object')
     else:
         plot_args['export_path'] = 'figure.png'

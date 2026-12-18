@@ -1,37 +1,57 @@
-// Shows the 3D scene that yabplot exported. It only displays the file: shapes and colors are not changed.
+// Shows the 3D scene that yabplot exported, lit and shaded as in yabplot's figure. render.py adds what glTF has
+// no place for: the lighting of every mesh in the chosen style, the lights, the camera and yabplot's views.
 
 import * as THREE from 'three'
 import {GLTFLoader} from './vendor/three/loaders/GLTFLoader.js'
 import {OrbitControls} from './vendor/three/controls/OrbitControls.js'
 
-// the exported colors are the final screen colors, so they are passed on without a conversion
+// VTK uses the colors as they are, so three.js must not convert them
 THREE.ColorManagement.enabled = false
 
 let stop = () => {}
 
-export async function showScene(box, url) {
+// start: the name of one of yabplot's views, or nothing for the camera of the exported scene. without a note,
+// only the scene is shown
+export async function showScene(box, url, {start = 'left_lateral', note = ''} = {}) {
   stop()
   const {scene: model} = await new GLTFLoader().loadAsync(url)
-  model.traverse(o => { if (o.material) o.material = plain(o.material, o.isMesh); if (o.isMesh && !o.geometry.attributes.normal) o.geometry.computeVertexNormals() })
+  const extras = model.userData
+  model.traverse(o => {
+    if (!('lighting' in o.userData)) return
+    o.traverse(part => { if (part.material) part.material = vtkMaterial(part, o.userData, extras) })
+  })
 
   const renderer = new THREE.WebGLRenderer({antialias: true})
   renderer.outputColorSpace = THREE.LinearSRGBColorSpace
   renderer.setPixelRatio(devicePixelRatio)
   renderer.setClearColor('white')
 
+  // yabplot uses a parallel projection, and the lights move with the camera
+  const cam = extras.camera
+  const camera = new THREE.OrthographicCamera()
   const scene = new THREE.Scene()
-  const camera = new THREE.PerspectiveCamera(25, 1, 1, 5000)
-  // the light of yabplot's default style. three.js divides it by pi
-  const lamp = new THREE.DirectionalLight('white', 0.4 * Math.PI)
-  camera.add(lamp)
-  scene.add(model, camera, new THREE.AmbientLight('white', 0.65 * Math.PI))
+  scene.add(model)
+  const bounds = new THREE.Box3().setFromObject(model)
+  const target = new THREE.Vector3(...cam.focal_point)
+  const distance = target.distanceTo(new THREE.Vector3(...cam.position))
+  // OrbitControls keeps this direction up, and views from above or below are tilted a little towards their own up
+  camera.up.set(0, 0, 1)
+  const place = (pos, up) => {
+    const along = new THREE.Vector3(...pos).normalize()
+    if (Math.abs(along.z) > 0.999) along.addScaledVector(new THREE.Vector3(...up), -1e-3 * Math.sign(along.z))
+    camera.position.copy(target).addScaledVector(along.normalize(), distance)
+  }
+  const direction = new THREE.Vector3(...cam.position).sub(target)
+  place(direction.toArray(), cam.up)
 
-  const sphere = new THREE.Box3().setFromObject(model).getBoundingSphere(new THREE.Sphere())
   const controls = new OrbitControls(camera, renderer.domElement)
-  controls.target.copy(sphere.center)
-  const draw = () => renderer.render(scene, camera)
-  const look = (x, y, z) => {
-    camera.position.copy(sphere.center).add(new THREE.Vector3(x, y, z).setLength(sphere.radius * 4.2))
+  controls.target.copy(target)
+  const draw = () => {
+    clip(camera, bounds, extras.clipping_expansion)
+    renderer.render(scene, camera)
+  }
+  const look = name => {
+    place(extras.views[name].pos, extras.views[name].up)
     controls.update()
     draw()
   }
@@ -39,49 +59,178 @@ export async function showScene(box, url) {
 
   const bar = document.createElement('div')
   bar.className = 'row'
-  for (const [name, direction] of Object.entries(VIEWS)) {
+  for (const name of Object.keys(extras.views)) {
+    if (name.endsWith('medial')) continue  // the same as the lateral view of the other side
     const button = document.createElement('button')
-    Object.assign(button, {type: 'button', className: 'link', textContent: name, onclick: () => look(...direction)})
+    Object.assign(button, {type: 'button', className: 'link', textContent: name.replace('_', ' '), onclick: () => look(name)})
     bar.append(button)
   }
-  const note = document.createElement('p')
-  note.textContent = 'drag to rotate, scroll to zoom. always in the default style without outlines. the color bar is in the figure.'
-  box.replaceChildren(bar, renderer.domElement, note)
+  const text = document.createElement('p')
+  text.textContent = note
+  box.replaceChildren(...(note ? [bar, renderer.domElement, text] : [renderer.domElement]))
 
   const resize = () => {
     const {clientWidth: w, clientHeight: h} = renderer.domElement
     if (!w || !h) return
     renderer.setSize(w, h, false)
-    camera.aspect = w / h
+    // the height of the view is the same as in yabplot's figure
+    Object.assign(camera, {top: cam.parallel_scale, bottom: -cam.parallel_scale,
+                           left: -cam.parallel_scale * w / h, right: cam.parallel_scale * w / h})
     camera.updateProjectionMatrix()
     draw()
   }
   const observer = new ResizeObserver(resize)
   observer.observe(renderer.domElement)
   resize()
-  look(...VIEWS.left)
+  if (start) look(start)
+  else { controls.update(); draw() }
 
   stop = () => {
     observer.disconnect()
     controls.dispose()
-    model.traverse(o => { o.geometry?.dispose(); o.material?.map?.dispose(); o.material?.dispose() })
+    model.traverse(o => { o.geometry?.dispose(); o.material?.uniforms?.colors.value?.dispose(); o.material?.dispose() })
     renderer.dispose()
     renderer.forceContextLoss()
   }
 }
 
-// where the camera is. in the exported scene x points to the front, y up and z to the right
-const VIEWS = {left: [0, 0, -1], right: [0, 0, 1], superior: [-0.001, 1, 0], anterior: [1, 0, 0], posterior: [-1, 0, 0]}
-
-// the same color, without the shine of three.js's standard material
-function plain(old, isMesh) {
-  const settings = {color: old.color, map: old.map, vertexColors: old.vertexColors, opacity: old.opacity,
-    transparent: old.opacity < 1, depthWrite: old.opacity === 1}
-  if (old.map) {
-    // a table of colors, which must not be blended with each other
-    old.map.colorSpace = THREE.NoColorSpace
-    old.map.minFilter = old.map.magFilter = THREE.NearestFilter
-    old.map.generateMipmaps = false
+// the near and far planes around the scene as VTK sets them (vtkRenderer::ResetCameraClippingRange), as the
+// polygon offset of the outlines depends on them
+function clip(camera, box, expansion) {
+  camera.updateMatrixWorld()
+  const forward = camera.getWorldDirection(new THREE.Vector3())
+  let near = Infinity, far = -Infinity
+  for (const x of [box.min.x, box.max.x]) for (const y of [box.min.y, box.max.y]) for (const z of [box.min.z, box.max.z]) {
+    const d = new THREE.Vector3(x, y, z).sub(camera.position).dot(forward)
+    near = Math.min(near, d)
+    far = Math.max(far, d)
   }
-  return isMesh ? new THREE.MeshLambertMaterial({...settings, side: THREE.DoubleSide}) : new THREE.LineBasicMaterial(settings)
+  near = Math.max(near, 0)
+  const range = far - near
+  camera.near = 0.99 * near - range * expansion
+  camera.far = 1.01 * far + range * expansion
+  camera.updateProjectionMatrix()
 }
+
+// a material that draws like VTK: its lighting, then the shader code of yabplot's style, unchanged
+function vtkMaterial(mesh, s, extras) {
+  const old = mesh.material
+  const lit = s.lighting && extras.lights.length > 0
+  const colors = old.map ?? null
+  if (colors) {
+    // a table of data colors, which must not be blended with each other
+    colors.colorSpace = THREE.NoColorSpace
+    colors.minFilter = colors.magFilter = THREE.NearestFilter
+    colors.generateMipmaps = false
+  }
+  const defines = {}
+  if (lit) defines.LIGHTS = extras.lights.length
+  if (colors) defines.COLOR_TABLE = 1
+  if (extras.two_sided) defines.TWO_SIDED = 1
+  // without normals VTK uses those of the triangles, or a direction across the line
+  if (s.flat || !mesh.geometry.attributes.normal) defines[mesh.isMesh ? 'TRIANGLE_NORMALS' : 'LINE_NORMALS'] = 1
+  const rgb = (c, f) => new THREE.Vector3(...c).multiplyScalar(f)
+  return new THREE.ShaderMaterial({
+    defines,
+    vertexColors: !!old.vertexColors,
+    uniforms: {
+      ambient: {value: s.ambient}, diffuse: {value: s.diffuse},
+      ambientColorUniform: {value: rgb(s.ambient_color, s.ambient)},
+      diffuseColorUniform: {value: rgb(s.diffuse_color, s.diffuse)},
+      specularColor: {value: rgb(s.specular_color, s.specular)},
+      specularPower: {value: s.specular_power}, opacityUniform: {value: s.opacity}, colors: {value: colors},
+      lightDirectionVC: {value: extras.lights.map(l => new THREE.Vector3(...l.direction))},
+      lightColor: {value: extras.lights.map(l => new THREE.Vector3(...l.color))},
+      // VTK's polygon offset (yabplot uses only its units): VTK's shader adds units / 65000 to the depth, the same on
+      // every computer. glPolygonOffset would give another distance in every browser, as its units depend on the depth buffer
+      depthOffset: {value: (s.polygon_offset?.[1] ?? 0) / 65000},
+    },
+    vertexShader: VERTEX,
+    fragmentShader: FRAGMENT.replace('#include <style>', (s.shader ?? '').replaceAll('gl_FragData[0]', 'fragColor')),
+    side: {front: THREE.BackSide, back: THREE.FrontSide}[s.culling] ?? THREE.DoubleSide,
+    transparent: s.opacity < 1 || s.translucent,
+    depthWrite: !(s.opacity < 1 || s.translucent),
+  })
+}
+
+const VERTEX = `
+uniform float depthOffset;
+varying vec3 normalVC;
+varying vec3 vertexVC;
+varying vec2 tcoord;
+varying vec4 vertexColor;
+void main() {
+  normalVC = normalMatrix * normal;
+  tcoord = uv;
+  #if defined(USE_COLOR_ALPHA)
+    vertexColor = color;
+  #elif defined(USE_COLOR)
+    vertexColor = vec4(color, 1.0);
+  #endif
+  vec4 mv = modelViewMatrix * vec4(position, 1.0);
+  vertexVC = mv.xyz;
+  gl_Position = projectionMatrix * mv;
+  gl_Position.z += 2.0 * depthOffset * gl_Position.w;
+}`
+
+// the names are VTK's (vtkOpenGLPolyDataMapper), which the code of yabplot's styles uses
+const FRAGMENT = `
+uniform float ambient, diffuse, specularPower, opacityUniform;
+uniform vec3 ambientColorUniform, diffuseColorUniform, specularColor;
+uniform sampler2D colors;
+#ifdef LIGHTS
+uniform vec3 lightDirectionVC[LIGHTS];
+uniform vec3 lightColor[LIGHTS];
+#endif
+varying vec3 normalVC;
+varying vec3 vertexVC;
+varying vec2 tcoord;
+varying vec4 vertexColor;
+void main() {
+  vec3 ambientColor = ambientColorUniform;
+  vec3 diffuseColor = diffuseColorUniform;
+  float opacity = opacityUniform;
+  // data colors take the place of the color of the mesh
+  #if defined(COLOR_TABLE) || defined(USE_COLOR)
+    #ifdef COLOR_TABLE
+      vec4 data = texture2D(colors, tcoord);
+    #else
+      vec4 data = vertexColor;
+    #endif
+    ambientColor = ambient * data.rgb;
+    diffuseColor = diffuse * data.rgb;
+    opacity *= data.a;
+  #endif
+  #if defined(TRIANGLE_NORMALS)
+    // facing the camera, as the projection is parallel
+    vec3 normalVCVSOutput = normalize(cross(dFdx(vertexVC), dFdy(vertexVC)));
+    if (normalVCVSOutput.z < 0.0) normalVCVSOutput = -normalVCVSOutput;
+  #elif defined(LINE_NORMALS)
+    // across the line, in the plane of the screen
+    vec3 fdx = dFdx(vertexVC);
+    vec3 fdy = dFdy(vertexVC);
+    vec3 lineVec = (dot(fdx, fdy) >= 0.0 ? 1.0 : -1.0) * fdy + fdx;
+    vec3 normalVCVSOutput = normalize(cross(vec3(lineVec.y, -lineVec.x, 0.0), lineVec));
+  #else
+    vec3 normalVCVSOutput = normalize(normalVC);
+    #ifdef TWO_SIDED
+      if (!gl_FrontFacing) normalVCVSOutput = -normalVCVSOutput;
+    #endif
+  #endif
+  vec4 fragColor;
+  #ifdef LIGHTS
+    vec3 diffuseLight = vec3(0.0);
+    vec3 specularLight = vec3(0.0);
+    for (int i = 0; i < LIGHTS; i++) {
+      float df = max(0.0, dot(normalVCVSOutput, -lightDirectionVC[i]));
+      diffuseLight += df * lightColor[i];
+      float sf = sign(df) * pow(max(0.0, dot(reflect(lightDirectionVC[i], normalVCVSOutput), normalize(-vertexVC))), specularPower);
+      specularLight += sf * lightColor[i];
+    }
+    fragColor = vec4(ambientColor + diffuseLight * diffuseColor + specularLight * specularColor, opacity);
+  #else
+    fragColor = vec4(ambientColor + diffuseColor, opacity);
+  #endif
+  #include <style>
+  gl_FragColor = fragColor;
+}`

@@ -6,6 +6,7 @@ Works out what an uploaded file is and which plots fit it.
 
 import csv
 import re
+from collections import Counter
 from difflib import get_close_matches
 from pathlib import Path
 
@@ -17,10 +18,14 @@ import yabplot as yab
 from atlases import all_atlases, hidden, regions
 from options import CATEGORIES
 
-TABLE_TYPES = ('.csv', '.tsv', '.txt')
+TABLE_TYPES = ('.csv', '.tsv', '.txt', '.xlsx')
 TYPES = TABLE_TYPES + ('.npy', '.nii', '.nii.gz', '.gii', '.gii.gz')
 FS_LR = 32492  # vertices per hemisphere of the built-in brain meshes
 SIZES = {'tiny': 0, 'small': 1, 'medium': 2, 'large': 3}
+# words in FreeSurfer's tables that do not change the region: what aparcstats2table measured, and 'Proper' of
+# FreeSurfer 6 (Left-Thalamus-Proper is Left-Thalamus)
+IGNORED = {'ctx', 'cortex', 'proper',
+           'thickness', 'thicknessstd', 'area', 'volume', 'vol', 'grayvol', 'meancurv', 'gauscurv', 'foldind', 'curvind'}
 
 
 class FileError(ValueError):
@@ -47,7 +52,7 @@ def _table_format(path):
     """Finds the arguments for pandas.read_csv."""
     raw, read = path.read_bytes()[:500_000], {}
     if raw[:4] == b'PK\x03\x04' or raw[:4] == b'\xd0\xcf\x11\xe0':
-        raise FileError('this is an Excel file. save it as CSV first (file > save as).')
+        raise FileError('this is an Excel file with another ending. rename it to .xlsx, or save it as CSV.')
     if b'\0' in raw: raise FileError('this is not a text file. tables must be CSV or TSV.')
     try: text = raw.decode('utf-8-sig', errors='strict' if len(raw) < 500_000 else 'ignore')
     except UnicodeDecodeError:
@@ -85,8 +90,26 @@ def _table_format(path):
     return read
 
 
+def _excel_format(path):
+    """Finds the arguments for pandas.read_excel: the first sheet with data, and if it has a header."""
+    try: sheets = pd.read_excel(path, sheet_name=None, header=None, nrows=50)
+    except Exception: raise FileError('could not read the Excel file. it may be damaged or protected.') from None
+    filled = [name for name, sheet in sheets.items() if sheet.notna().any().any()]
+    if not filled: raise FileError('the file is empty.')
+    read = {} if filled[0] == next(iter(sheets)) else {'sheet_name': filled[0]}
+    first = sheets[filled[0]].dropna(how='all').iloc[0]
+    if any(isinstance(c, (int, float)) and not pd.isna(c) or isinstance(c, str) and _is_number(c) for c in first):
+        read['header'] = None
+    notes = [f'the file has {plural(len(filled), "sheet")} with data. only "{filled[0]}" is read.'] if len(filled) > 1 else []
+    return read, notes
+
+
+def is_excel(path):
+    return str(path).lower().endswith('.xlsx')
+
+
 def _read(path, read, **kwargs):
-    try: return pd.read_csv(path, **read, **kwargs)
+    try: return pd.read_excel(path, **read, **kwargs) if is_excel(path) else pd.read_csv(path, **read, **kwargs)
     except (pd.errors.ParserError, UnicodeDecodeError) as e:
         raise FileError(f'could not read the table: {e}') from None
 
@@ -106,10 +129,10 @@ def _first_row(info):
 
 
 def _describe_table(path):
-    read = _table_format(path)
+    read, notes = _excel_format(path) if is_excel(path) else (_table_format(path), [])
     table = _read(path, read)
     if len(table) == 0: raise FileError('the table has a header but no rows.')
-    info = {'kind': 'table', 'read': read, 'rows': len(table)}
+    info = {'kind': 'table', 'read': read, 'rows': len(table), 'notes': notes}
 
     numeric, text = [], []
     for i, c in enumerate(table.columns):
@@ -139,8 +162,10 @@ def _describe_table(path):
     name_column = max(names, key=names.get) if names else None
     header = [str(table.columns[i]) for i in numeric]
     if best(header) > (names[name_column] if names else 0):
+        # rows are called by their first text column, such as the subject
+        ids = [str(v) for v in table.iloc[:, text[0]]] if text else None
         return {**info, 'wide': True, 'names': header, 'value_columns':
-                [{'index': i, 'label': f'row {i + _first_row(info)}'} for i in range(min(n, 500))]}
+                [{'index': i, 'label': ids[i] if ids else f'row {i + _first_row(info)}'} for i in range(min(n, 500))]}
 
     # columns that only count the rows are not data
     def counts(i):
@@ -266,6 +291,7 @@ def read_files(folder, names):
     """Describes the uploaded files as a dictionary, which is all that the other functions need."""
     types = {n: file_type(n) for n in names}
     for n, t in types.items():
+        if n.lower().endswith('.xls'): raise FileError(f'{n}: this is the old Excel format. save it as .xlsx or CSV.')
         if t is None: raise FileError(f'{n}: this type of file is not supported. use one of {", ".join(TYPES)}.')
     if all('.gii' in t for t in types.values()):
         info = _describe_gifti(folder, names)
@@ -297,16 +323,35 @@ def _names(info):
 
 
 def _score(names, atlas_regions):
-    """0 if no name fits, 2 if the file and the atlas have exactly the same names."""
+    """0 if no name fits, 2 if the file and the atlas have the same names, after renaming."""
     names = set(names)
-    n = len(names.intersection(atlas_regions))
+    to = renames(names, atlas_regions)
+    n = len({to.get(x, x) for x in names}.intersection(atlas_regions))
     return n / len(names) + n / len(atlas_regions) if n else 0
 
 
 def _simplify(name):
-    """Ignores how a name is written: 'ctx-lh-bankssts', 'bankssts_left' and 'L_bankssts' become the same."""
-    tokens = [t for t in re.split(r'[^a-z0-9]+', name.lower()) if t and t not in ('ctx', 'cortex')]
+    """Ignores how a name is written: 'ctx-lh-bankssts', 'bankssts_left', 'lh_bankssts_thickness' and 'L_bankssts'
+    become the same."""
+    tokens = [t for t in re.split(r'[^a-z0-9]+', name.lower()) if t and t not in IGNORED]
     return ' '.join(sorted({'left': 'l', 'lh': 'l', 'right': 'r', 'rh': 'r'}.get(t, t) for t in tokens))
+
+
+def renames(names, atlas_regions):
+    """
+    The names of the file that are written differently in the atlas, with the name in the atlas.
+
+    Only names that are the same after _simplify. Close spellings are never renamed, as they mix up the
+    hemispheres (L_cuneus is close to R_cuneus). A region that already has a value, or that two names
+    point to, is left as it is.
+    """
+    simple = Counter(_simplify(r) for r in atlas_regions)
+    simple = {_simplify(r): r for r in atlas_regions if simple[_simplify(r)] == 1}
+    taken = set(names).intersection(atlas_regions)
+    found = {n: simple.get(_simplify(n)) for n in dict.fromkeys(names) if n not in taken}
+    found = {n: r for n, r in found.items() if r and r not in taken}
+    twice = Counter(found.values())
+    return {n: r for n, r in found.items() if twice[r] == 1}
 
 
 def _hints(unknown, atlas_regions):
@@ -318,18 +363,12 @@ def _hints(unknown, atlas_regions):
     return hints
 
 
-def atlases_for(plot):
-    """Yields (category, atlas, region names) for the atlases that a plot can draw."""
-    for category, atlas, atlas_regions in all_atlases(CATEGORIES[plot]):
-        # plot_connectome finds the cortical atlas when a subcortical one has the same name (aal3)
-        if category_of(plot, atlas) == category: yield category, atlas, atlas_regions
-
-
-def category_of(plot, atlas):
+def category_of(plot, atlas, category=None):
+    """The category of an atlas: the given one, or the first that has an atlas of this name (aal3 is both)."""
     if atlas in hidden: raise FileError(f'{atlas} takes minutes to draw on this server. choose a smaller atlas, or use {atlas} in python.')
-    for category in CATEGORIES[plot]:
-        if atlas in yab.get_available_resources(category): return category
-    raise FileError(f'there is no atlas "{atlas}" for this plot.')
+    for c in CATEGORIES[plot]:
+        if category in (None, c) and atlas in yab.get_available_resources(c): return c
+    raise FileError(f'there is no {category + " " if category else ""}atlas "{atlas}" for this plot.')
 
 
 def _values(folder, info, column):
@@ -341,26 +380,34 @@ def _values(folder, info, column):
     return _as_numbers(table.iloc[:, column], f'column "{label}"', _first_row(info)).to_numpy()
 
 
-def match(folder, info, plot, atlas, column=None):
+def match(folder, info, plot, atlas, column=None, rename=False, category=None):
     """
     Compares a file with an atlas: by name if any name fits, otherwise by the number of rows.
 
     Returns a dictionary with 'how' ('name', 'wide', 'order' or None if it does not fit), the names that
-    are left over on both sides, and notes to show.
+    are left over on both sides, the names that can be renamed (applied with rename=True), and notes to show.
     """
-    out = {'how': None, 'error': None, 'notes': list(info['notes']), 'unknown': [], 'missing': [], 'category': None}
+    out = {'how': None, 'error': None, 'notes': list(info['notes']), 'unknown': [], 'missing': [], 'category': None,
+           'renames': [], 'renamed': False}
     if info.get('needs'): return {**out, 'error': info['needs']}
     if plot not in plots_for(info): return {**out, 'error': f'this file does not fit a {plot} plot.'}
     if plot not in CATEGORIES: return {**out, 'how': 'file'}
 
-    category = out['category'] = category_of(plot, atlas)
+    category = out['category'] = category_of(plot, atlas, category)
     if info['kind'] == 'nifti': return {**out, 'how': 'file'}
     atlas_regions = regions(category, atlas)
     names, n = _names(info), info['rows']
+    to = renames(names, atlas_regions)
+    out['renames'] = [{'name': k, 'to': v} for k, v in to.items()]
+    if to and rename:
+        names, out['renamed'] = [to.get(k, k) for k in names], True
     known = set(names) & set(atlas_regions)
+    if to and not rename and not known:
+        return {**out, 'error': f'none of the names are written as in {atlas}. '
+                                f'{plural(len(to), "name")} can be renamed, see below.'}
     if known:
         out['how'] = 'wide' if info.get('wide') else 'name'
-        unknown = [u for u in dict.fromkeys(names) if u not in known]
+        unknown = [u for u in dict.fromkeys(names) if u not in known and (out['renamed'] or u not in to)]
         hints = _hints(unknown, atlas_regions)
         out['unknown'] = [{'name': u, 'hint': hints.get(u)} for u in unknown]
         out['missing'] = [r for r in atlas_regions if r not in known]
@@ -394,12 +441,8 @@ def match(folder, info, plot, atlas, column=None):
     except FileError as e: return {**out, 'how': None, 'error': str(e)}
     used = values if out['how'] == 'order' else np.array(list({k: v for k, v in zip(names, values) if k in known}.values()))
     if not np.isfinite(used).any(): return {**out, 'how': None, 'error': 'there are no numbers for the regions of this atlas.'}
-    n_empty, n_zero = int(np.isnan(used).sum()), int((used == 0).sum())
+    n_empty = int(np.isnan(used).sum())
     if n_empty: out['notes'].append(f'{plural(n_empty, "region")} with an empty value.')
-    # can go when yabplot no longer takes 0 for missing (get_puzzle_pieces in mesh.py)
-    if n_zero and plot == 'cortical':
-        out['notes'].append(f'{plural(n_zero, "region")} with the value 0. yabplot currently draws them like regions with no data, '
-                            'unless "region edges" is set to "as is" or "blur".')
     return out
 
 
@@ -426,21 +469,23 @@ def suggest(folder, info):
         return [{'plot': 'vertexwise', 'atlas': None, 'reason': reason, **(labels if info['labels'] else {})}]
 
     names, n, found = _names(info), info['rows'], []
-    for plot, category, atlas, atlas_regions in [(p, *a) for p in plots_for(info) for a in atlases_for(p)]:
+    for plot, category, atlas, atlas_regions in [(p, *a) for p in plots_for(info) for a in all_atlases(CATEGORIES[p])]:
         score, size = _score(names, atlas_regions) if names else 0, len(atlas_regions)
-        known = len(set(names) & set(atlas_regions))
+        to = renames(names, atlas_regions)
+        known = len({to.get(k, k) for k in names} & set(atlas_regions))
         unit = 'tracts' if category == 'tracts' else 'regions'
         shape = f'the matrix is {n} x {n}' if is_matrix(info) else f'{plural(n, "row")}'
         if known:
             total = len(set(names))
             reason = f'{known} of {plural(total, "name")} match {atlas}'
+            if to: reason += f' ({"all" if len(to) == known else len(to)} after renaming)'
             if known < size: reason += f', which has {size} {unit}'
         elif n == size and not info.get('wide'):
             # below any match by name
             reason = f'{shape}, and {atlas} has {size} {unit}. ' + ('the names do not match' if names else 'there are no names to check')
         else: continue
         order = SIZES.get(atlas.rsplit('_', 1)[-1], 0)
-        found.append((-round(score, 6), order, {'plot': plot, 'atlas': atlas, 'reason': reason}))
+        found.append((-round(score, 6), order, {'plot': plot, 'atlas': atlas, 'category': category, 'reason': reason}))
     found.sort(key=lambda f: f[:2])
     # weak matches only add noise next to a good one
     return [f[2] for f in found if f[0] <= found[0][0] / 2][:6]
@@ -457,21 +502,19 @@ def summary(info):
 
 
 def no_suggestion(info):
-    """Why nothing fits, for a file that could be read."""
+    """Why nothing fits a file that could be read, and the plot and atlas it looks closest to."""
     names, n = _names(info), info['rows']
-    if is_matrix(info):
-        usable = {(c, a) for c, a, _ in atlases_for('connectome')}
-        for c, a, r in all_atlases(CATEGORIES['connectome']):
-            if (c, a) not in usable and (set(names) & set(r) if names else n == len(r)):
-                return f'the matrix fits the {c} {a}, but yabplot cannot draw it as a connectome yet, as there is also a cortical {a}.'
+    options = [(p, c, a, r) for p in plots_for(info) for c, a, r in all_atlases(CATEGORIES[p])]
     if not names:
         what = f'the matrix is {n} x {n}' if is_matrix(info) else f'the file has {plural(n, "row")} and no region names'
-        sizes = [(abs(len(r) - n), a, len(r)) for p in plots_for(info) for _, a, r in atlases_for(p)]
-        _, atlas, size = min(sizes)
-        return f'{what}, and no atlas has {n} regions. the closest is {atlas} with {size}.'
-    best = max(((c, a, r, _hints(list(dict.fromkeys(names)), r)) for c, a, r in all_atlases()), key=lambda x: len(x[3]) / len(x[2]))
-    if best[3]:
-        mine, theirs = next(iter(best[3].items()))
-        return (f'none of the {plural(len(set(names)), "name")} match an atlas. they look like {best[1]}, but are written '
-                f'differently: "{mine}" is "{theirs}" in yabplot.')
-    return f'none of the {plural(len(set(names)), "name")} match an atlas (the first one is "{names[0]}"). choose an atlas to see its names.'
+        _, atlas, size = min((abs(len(r) - n), a, len(r)) for _, _, a, r in options)
+        return {'problem': f'{what}, and no atlas has {n} regions. the closest is {atlas} with {size}.'}
+    plot, category, atlas, _, hints = max(((*o, _hints(list(dict.fromkeys(names)), o[3])) for o in options),
+                                          key=lambda x: len(x[4]) / len(x[3]))
+    if hints:
+        mine, theirs = next(iter(hints.items()))
+        return {'problem': f'none of the {plural(len(set(names)), "name")} match an atlas. they look like {atlas}, but are '
+                           f'written differently: "{mine}" is "{theirs}" in yabplot.', 'plot': plot, 'atlas': atlas,
+                'category': category}
+    return {'problem': f'none of the {plural(len(set(names)), "name")} match an atlas (the first one is "{names[0]}"). '
+                       'choose an atlas to see its names.'}
