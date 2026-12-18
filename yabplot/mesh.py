@@ -250,11 +250,10 @@ def map_values_to_surface(data, target_labels, lut_ids, dense_lut_names):
 
 def get_adj(faces, n_v):
     """build adjacency matrix from faces."""
-    row, col = [], []
-    for tri in faces:
-        row.extend([tri[0], tri[1], tri[2], tri[0], tri[1], tri[2]])
-        col.extend([tri[1], tri[2], tri[0], tri[2], tri[0], tri[1]])
-    adj = sp.csc_matrix((np.ones_like(row), (row, col)), shape=(n_v, n_v))
+    faces = np.asarray(faces)
+    row = faces[:, [0, 1, 2, 0, 1, 2]].ravel()
+    col = faces[:, [1, 2, 0, 2, 0, 1]].ravel()
+    adj = sp.csc_matrix((np.ones(len(row), dtype=int), (row, col)), shape=(n_v, n_v))
     adj.data = np.ones_like(adj.data)
     return adj
 
@@ -305,13 +304,53 @@ def apply_dilation(faces, data, iterations=4):
 
 
 def get_smooth_masks_vectorized(faces, n_v, r_masks, iterations=4):
+    """blur one mask per region (a column each) along the mesh. a scipy sparse r_masks stays
+    sparse, which keeps atlases with many regions small; the values are the same either way."""
     adj = get_adj(faces, n_v)
     deg = np.array(adj.sum(axis=1)).flatten()
     deg[deg == 0] = 1.0
+    if sp.issparse(r_masks):
+        mask = sp.csr_matrix(r_masks, dtype=np.float64)
+        for _ in range(iterations):
+            near = (adj @ mask).tocsr()
+            near.data /= deg[np.repeat(np.arange(n_v), np.diff(near.indptr))]
+            mask = ((mask + near) / 2.0).tocsr()
+        return mask
     mask = r_masks.astype(np.float64)
     for _ in range(iterations):
         mask = (mask + (adj.dot(mask) / deg[:, None])) / 2.0
     return mask
+
+def _row_argmax(m):
+    """column of the largest value in each row of a sparse matrix, the first one when several are
+    as large (as np.argmax). every row needs a value above 0."""
+    m = m.tocsr()
+    starts = m.indptr[:-1]
+    top = np.maximum.reduceat(m.data, starts)
+    rows = np.repeat(np.arange(m.shape[0]), np.diff(m.indptr))
+    return np.minimum.reduceat(np.where(m.data == top[rows], m.indices, m.shape[1]), starts)
+
+def _subdivide(v, f):
+    """the mesh with each triangle split in 16 (two rounds of linear subdivision), and for each
+    round a sparse matrix that gives the values of its points from the points before. the values
+    are the same as vtk's, which puts each new point in the middle of an edge."""
+    mesh = make_cortical_mesh(v, f, np.zeros(len(v)))
+    steps = []
+    for _ in range(2):
+        # a new point gets (i + j) / 2 and (i² + j²) / 2 of the ends i, j of its edge, which
+        # give i and j back. a point that was there before keeps its own i
+        n = mesh.n_points
+        i = np.arange(n, dtype=np.float64)
+        mesh.point_data['_i'], mesh.point_data['_ii'] = i, i * i
+        mesh = mesh.subdivide(1, subfilter='linear')
+        s, ss = 2 * mesh['_i'], 2 * mesh['_ii']
+        d = np.sqrt(np.maximum(2 * ss - s * s, 0))
+        ends = np.rint(np.column_stack([(s - d) / 2, (s + d) / 2])).astype(np.int64)
+        rows = np.repeat(np.arange(mesh.n_points), 2)
+        steps.append(sp.csr_matrix((np.full(len(rows), 0.5), (rows, ends.ravel())),
+                                   shape=(mesh.n_points, n)))
+        del mesh.point_data['_i'], mesh.point_data['_ii']
+    return mesh, steps
 
 def get_puzzle_pieces(v, f, raw_vals):
     """
@@ -320,45 +359,36 @@ def get_puzzle_pieces(v, f, raw_vals):
     """
     valid_mask = ~np.isnan(raw_vals)
     u_vals = np.unique(raw_vals[valid_mask])
-    
+
     # if no data, skip
     if len(u_vals) == 0:
         master = make_cortical_mesh(v, f, np.full(len(v), np.nan))
         return pv.PolyData(), [master]
-    
+
     n_v = len(v)
     n_k = len(u_vals)
-    
-    # vectorized smoothing
-    r_masks = np.zeros((n_v, n_k + 1), dtype=np.float64)
-    r_masks[:, 0] = np.where(~valid_mask, 1.0, 0.0) # medial wall
-    for i, val in enumerate(u_vals):
-        r_masks[:, i+1] = np.where(raw_vals == val, 1.0, 0.0)
-    
+
+    # one mask per value (column 0 is the medial wall), sparse: a vertex is in few of them
+    classes = np.zeros(n_v, dtype=np.int64)
+    classes[valid_mask] = np.searchsorted(u_vals, raw_vals[valid_mask]) + 1
+    r_masks = sp.csr_matrix((np.ones(n_v), (np.arange(n_v), classes)), shape=(n_v, n_k + 1))
     s_masks = get_smooth_masks_vectorized(f, n_v, r_masks, iterations=4)
-    
-    master = make_cortical_mesh(v, f, np.zeros_like(raw_vals))
-    master['Masks'] = s_masks
-    
-    # subdivide to increase resolution (2 levels = 16x faces)
-    sub = master.subdivide(2, subfilter='linear')
-    
+
+    # subdivide to increase resolution (2 levels = 16x faces), and the masks with it
+    sub, (step1, step2) = _subdivide(v, f)
+
     # assign labels to high-res vertices
-    interp_masks = sub['Masks']
-    best_class = np.argmax(interp_masks, axis=1)
+    best_class = _row_argmax(step2 @ (step1 @ s_masks))
     new_data = np.full(sub.n_points, np.nan)
     valid_idx = best_class > 0
-    
+
     # map the argmax indices back to their original scalar values
     new_data[valid_idx] = u_vals[best_class[valid_idx] - 1]
     sub['Data'] = new_data
-    
-    # clean up multi-component array to save memory
-    del sub.point_data['Masks']
-    
+
     base_p = pv.PolyData()
     pieces = [sub]
-    
+
     return base_p, pieces
 
 
@@ -403,10 +433,9 @@ def get_region_boundaries(vertices, faces, labels, values=None, include_nan=True
         return None
 
     # smooth per-region fields, the same ones 'sharp' takes its colors from
-    masks = np.zeros((n_v, len(u_labs)))
-    masks[np.arange(n_v), inv] = 1.0
+    masks = sp.csr_matrix((np.ones(n_v), (np.arange(n_v), inv)), shape=(n_v, len(u_labs)))
     masks = get_smooth_masks_vectorized(faces, n_v, masks, iterations=4)
-    region = np.argmax(masks, axis=1)
+    region = _row_argmax(masks)
 
     # unique mesh edges and, for each face, the ids of its three edges
     edges = np.sort(np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]]), axis=1)
@@ -419,8 +448,8 @@ def get_region_boundaries(vertices, faces, labels, values=None, include_nan=True
     crossed = region[v0] != region[v1]
     v0, v1 = v0[crossed], v1[crossed]
     r0, r1 = region[v0], region[v1]
-    d0 = masks[v0, r0] - masks[v0, r1]
-    d1 = masks[v1, r1] - masks[v1, r0]
+    d0 = np.asarray(masks[v0, r0] - masks[v0, r1]).ravel()
+    d1 = np.asarray(masks[v1, r1] - masks[v1, r0]).ravel()
     t = np.divide(d0, d0 + d1, out=np.full(len(d0), 0.5), where=(d0 + d1) > 0)
     t = np.clip(t, 0.01, 0.99)  # stay off the vertices so no segment collapses
     points = vertices[v0] + t[:, None] * (vertices[v1] - vertices[v0])

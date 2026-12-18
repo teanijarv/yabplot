@@ -27,13 +27,15 @@ from .utils import (
 from .mesh import (
     map_values_to_surface, get_puzzle_pieces, apply_internal_blur,
     apply_dilation, get_smooth_mask, lines_from_streamlines,
-    make_cortical_mesh, load_bmesh, extract_polydata, get_region_boundaries, _CONTACT_CACHE
+    make_cortical_mesh, load_bmesh, extract_polydata, get_region_boundaries, make_outline_mesh,
+    _CONTACT_CACHE
 )
 
 from .scene import (
     get_view_configs, prepare_plotter, setup_plotter, add_context_to_view,
     set_camera, finalize_plot, get_shading_preset,
-    add_shader, get_outline_kwargs, add_outline_to_view, add_region_outlines_to_view
+    add_shader, get_outline_kwargs, add_outline_to_view, add_region_outlines_to_view, add_mesh_once,
+    shared_actors
 )
 
 from .labels import start_labels, add_label_mesh, label_view_width, region_ids_per_cell, labels_off
@@ -194,6 +196,14 @@ def _render_cortical_views(lh_v, lh_f, lh_vals, rh_v, rh_f, rh_vals, is_cat,
     shading_params = get_shading_preset(style)
     outline_kwargs = get_outline_kwargs(outline, style)
     scalar_bar_mapper = None
+    # each mesh gets one actor, shown in every view of its hemisphere (see add_mesh_once)
+    actors = shared_actors(display_type)
+    # the outline of each hemisphere and of the parts that get no data, made once
+    if outline_kwargs:
+        width = outline_kwargs['line_width']
+        brain_shells = {'L': make_outline_mesh(make_cortical_mesh(lh_v, lh_f, lh_vals), width),
+                        'R': make_outline_mesh(make_cortical_mesh(rh_v, rh_f, rh_vals), width)}
+        extra_shells = {h: make_outline_mesh(m, width) for h, m in extra_meshes.items()}
 
     for i, (name, cfg) in enumerate(sel_views.items()):
         plotter.subplot(i // ncols, i % ncols)
@@ -210,20 +220,19 @@ def _render_cortical_views(lh_v, lh_f, lh_vals, rh_v, rh_f, rh_vals, is_cat,
         # brain meshes, and the parts that get no data
         view_extras = [m for h, m in extra_meshes.items() if cfg['side'] in [h, 'both']]
         for b_mesh in view_bases + view_extras:
-            actor = plotter.add_mesh(b_mesh, color=nan_color, smooth_shading=True, **shading_params)
-            add_shader(actor, style)
+            add_mesh_once(plotter, actors, b_mesh, style, color=nan_color, smooth_shading=True,
+                          **shading_params)
 
         # data vertices
         for p_mesh in view_pieces:
             if p_mesh.n_points == 0: continue
             interp = (proc_vertices == 'blur')
 
-            actor = plotter.add_mesh(
-                p_mesh, scalars='Data', cmap=cmap, clim=(vmin, vmax),
+            actor = add_mesh_once(
+                plotter, actors, p_mesh, style, scalars='Data', cmap=cmap, clim=(vmin, vmax),
                 n_colors=n_colors, nan_color=nan_color, show_scalar_bar=False,
                 smooth_shading=True, interpolate_before_map=interp, **shading_params
             )
-            add_shader(actor, style)
             if scalar_bar_mapper is None: scalar_bar_mapper = actor.mapper
 
         # draw region boundary contours if requested
@@ -233,15 +242,14 @@ def _render_cortical_views(lh_v, lh_f, lh_vals, rh_v, rh_f, rh_vals, is_cat,
                     if c_mesh is None:
                         continue
                     if cfg['side'] in [side_key, 'both']:
-                        plotter.add_mesh(c_mesh, **ckw)
+                        add_mesh_once(plotter, actors, c_mesh, **ckw)
 
         # draw the outline
         if outline_kwargs:
-            for v, f, raw, side_key in [(lh_v, lh_f, lh_vals, 'L'), (rh_v, rh_f, rh_vals, 'R')]:
-                if cfg['side'] in [side_key, 'both']:
-                    add_outline_to_view(plotter, make_cortical_mesh(v, f, raw), **outline_kwargs)
-            for e_mesh in view_extras:
-                add_outline_to_view(plotter, e_mesh, **outline_kwargs)
+            for shells in (brain_shells, extra_shells):
+                for side_key, shell in shells.items():
+                    if cfg['side'] in [side_key, 'both']:
+                        add_outline_to_view(plotter, None, shell=shell, **outline_kwargs)
 
         # which region each pixel shows, for the labels
         if labels:
@@ -961,6 +969,8 @@ def plot_subcortical(data=None, atlas=None, custom_atlas_path=None,
 
     # pre-calculate side tokens for all meshes to avoid regex in loops
     side_info = {n: _get_side_tokens(n) for n in meshes.keys()}
+    # each region gets one actor, shown in every view (see add_mesh_once)
+    actors = shared_actors(display_type)
 
     # plotting loop
     for i, (view_name, cfg) in enumerate(sel_views.items()):
@@ -996,8 +1006,7 @@ def plot_subcortical(data=None, atlas=None, custom_atlas_path=None,
                 color = d_atlas_colors[name]
                 props.update({'color': color, 'opacity': 1.0})
 
-            actor = plotter.add_mesh(mesh, **props)
-            add_shader(actor, style)
+            actor = add_mesh_once(plotter, actors, mesh, style, **props)
             # an outline would shine through transparent regions
             if outline_kwargs and props['opacity'] == 1:
                 outlined.append(mesh)
@@ -1262,6 +1271,11 @@ def plot_tracts(data=None, atlas=None, custom_atlas_path=None,
     # pre-calculate side tokens for all tracts to avoid regex in loops
 
     side_info = {n: _get_side_tokens(n) for n in tract_names}
+    # the tubes of each tract and their outline, with `outline`
+    tubes = {}
+    # one copy of each tract and one actor, shown in every view (see add_mesh_once)
+    tract_meshes = {}
+    actors = shared_actors(display_type)
 
     # plotting
     for i, (view_name, cfg) in enumerate(sel_views.items()):
@@ -1303,7 +1317,9 @@ def plot_tracts(data=None, atlas=None, custom_atlas_path=None,
             base_mesh = _retrieve_static_mesh('tracts', fpath)
             if base_mesh is None: continue
 
-            pv_mesh = base_mesh.copy(deep=False)
+            if name not in tract_meshes:
+                tract_meshes[name] = base_mesh.copy(deep=False)
+            pv_mesh = tract_meshes[name]
             # start with style presets, then override with tract_kwargs and dynamic props
             props = shading_params.copy()
             props.update(tract_kwargs)
@@ -1342,17 +1358,21 @@ def plot_tracts(data=None, atlas=None, custom_atlas_path=None,
                     'color': color, 'opacity': alpha
                 })
 
-            # fewer but thicker streamlines, so that there is room for the outline
+            # fewer but thicker streamlines, so that there is room for the outline (made once, for
+            # all views)
             if outline_kwargs:
-                step = int(np.clip(pv_mesh.n_lines // 20, 1, 5))
-                pv_mesh = pv_mesh.remove_cells(np.arange(pv_mesh.n_cells) % step != 0)
-                pv_mesh = pv_mesh.tube(radius=0.4, n_sides=6)
-                # an outline would shine through transparent tracts
-                if props['opacity'] == 1:
-                    add_outline_to_view(plotter, pv_mesh, depth_offset=800, **outline_kwargs)
+                if name not in tubes:
+                    step = int(np.clip(pv_mesh.n_lines // 20, 1, 5))
+                    tube = pv_mesh.remove_cells(np.arange(pv_mesh.n_cells) % step != 0)
+                    tube = tube.tube(radius=0.4, n_sides=6)
+                    # an outline would shine through transparent tracts
+                    shell = make_outline_mesh(tube, outline_kwargs['line_width']) if props['opacity'] == 1 else None
+                    tubes[name] = (tube, shell)
+                pv_mesh, shell = tubes[name]
+                if shell is not None:
+                    add_outline_to_view(plotter, pv_mesh, depth_offset=800, shell=shell, **outline_kwargs)
 
-            actor = plotter.add_mesh(pv_mesh, **props)
-            add_shader(actor, style)
+            actor = add_mesh_once(plotter, actors, pv_mesh, style, **props)
             if region_labels and props['opacity'] == 1:
                 add_label_mesh(region_labels, plotter.renderer, pv_mesh, region=name, line_width=3)
 
@@ -2121,6 +2141,8 @@ def plot_voxelwise(nii_path, threshold='95%', n_levels=20, ax=None, cbar=True, c
 
     # load context brain mesh
     ctx_meshes = load_bmesh(bmesh)
+    # each shell for the side of a view, and its outline
+    side_shells = {}
 
     # rendering loop
     for i, (view_name, cfg) in enumerate(sel_views.items()):
@@ -2141,12 +2163,18 @@ def plot_voxelwise(nii_path, threshold='95%', n_levels=20, ax=None, cbar=True, c
             nonlocal scalar_bar_mapper
             sorted_shells = sorted(shell_meshes, key=lambda x: abs(x[1]))
             for s_idx, (mesh, val) in enumerate(sorted_shells):
-                # hemisphere filtering
-                m_plot = mesh
-                if cfg['side'] == 'L':
-                    m_plot = mesh.clip(normal='x', origin=(0,0,0), invert=True)
-                elif cfg['side'] == 'R':
-                    m_plot = mesh.clip(normal='x', origin=(0,0,0), invert=False)
+                # hemisphere filtering, and the outline of the shell (both made once per side)
+                if (s_idx, cfg['side']) not in side_shells:
+                    m_plot = mesh
+                    if cfg['side'] == 'L':
+                        m_plot = mesh.clip(normal='x', origin=(0,0,0), invert=True)
+                    elif cfg['side'] == 'R':
+                        m_plot = mesh.clip(normal='x', origin=(0,0,0), invert=False)
+                    line = None
+                    if outline_kwargs and val in line_levels and m_plot.n_points > 0:
+                        line = make_outline_mesh(m_plot, outline_kwargs['line_width'] * line_levels[val])
+                    side_shells[s_idx, cfg['side']] = (m_plot, line)
+                m_plot, line = side_shells[s_idx, cfg['side']]
 
                 if m_plot.n_points == 0: continue
 
@@ -2154,9 +2182,8 @@ def plot_voxelwise(nii_path, threshold='95%', n_levels=20, ax=None, cbar=True, c
                 local_priority = voxel_group_base - (100.0 * (s_idx + 1))
 
                 # added before its shell, so that only the edge of the outline is left to see
-                if outline_kwargs and val in line_levels:
-                    line = add_outline_to_view(plotter, m_plot, culling=False, **{
-                        **outline_kwargs, 'line_width': outline_kwargs['line_width'] * line_levels[val]})
+                if line is not None:
+                    line = add_outline_to_view(plotter, m_plot, culling=False, shell=line, **outline_kwargs)
                     set_depth_offset(line, local_priority)
 
                 actor = plotter.add_mesh(

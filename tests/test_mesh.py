@@ -46,6 +46,20 @@ def test_puzzle_pieces_zero_is_data():
     assert set(np.unique(pieces[0]['Data'])) == {0.0, 1.0}
 
 
+def test_subdivide_matches_vtk():
+    """The sparse steps of the subdivision give the values that vtk itself interpolates."""
+    from yabplot.mesh import _subdivide
+    sphere = pv.Sphere(theta_resolution=12, phi_resolution=12)
+    verts, faces = sphere.points, sphere.faces.reshape(-1, 4)[:, 1:]
+    vals = np.random.default_rng(0).random((len(verts), 3))
+    sub, (step1, step2) = _subdivide(verts, faces)
+    mesh = make_cortical_mesh(verts, faces, vals[:, 0])
+    mesh['v'] = vals
+    ref = mesh.subdivide(2, subfilter='linear')
+    assert np.array_equal(sub.points, ref.points)
+    assert np.allclose(step2 @ (step1 @ vals), ref['v'])
+
+
 def _box_pair():
     """two boxes that share the wall at x=0 (the second mirrors the first)."""
     left = pv.Box(bounds=(-10, 0, -5, 5, -5, 5), level=2).triangulate()

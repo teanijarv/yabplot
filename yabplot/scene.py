@@ -256,6 +256,28 @@ def add_shader(actor, name):
     actor.GetShaderProperty().AddFragmentShaderReplacement(
         '//VTK::Light::Impl', True, '//VTK::Light::Impl\n' + SHADERS[name], False)
 
+def add_mesh_once(plotter, actors, mesh, style=None, **kwargs):
+    """
+    Adds a mesh to the active view, with the shading of `style`. A mesh that is already in another
+    view gets the same actor again, so the graphics card keeps one copy of it and not one per view.
+    actors: a dict for the plot, that holds the actors by mesh (keep the meshes for the plot), or
+    None for an actor in each view.
+    """
+    actor = actors.get(id(mesh)) if actors is not None else None
+    if actor is None:
+        actor = plotter.add_mesh(mesh, **kwargs)
+        add_shader(actor, style)
+        if actors is not None:
+            actors[id(mesh)] = actor
+    else:
+        plotter.add_actor(actor, reset_camera=False)
+    return actor
+
+def shared_actors(display_type):
+    """the dict for add_mesh_once. in 'interactive' the browser may draw the scene (vtk.js), so each
+    view keeps its own actors there."""
+    return {} if display_type != 'interactive' else None
+
 def add_context_to_view(plotter, bmesh, view_side, alpha, color, bmesh_style='default', **kwargs):
     """
     Adds context mesh. Lighting parameters are passed via **kwargs. Returns the added actors.
@@ -293,15 +315,19 @@ def get_outline_kwargs(outline, style, line_width=0.6):
         kwargs.update(outline)
     return kwargs
 
-def add_outline_to_view(plotter, mesh, line_width, depth_offset=0, culling='front', border_width=None, **kwargs):
+def add_outline_to_view(plotter, mesh, line_width, depth_offset=0, culling='front', border_width=None,
+                        shell=None, **kwargs):
     """
     Adds an outline around a closed mesh: a slightly larger copy that only shows its far side,
     so it looks right from any angle.
 
     With a depth_offset (about 200 per mm) the outline is drawn as if it was further away. This way
     tubes that run close to each other get one common outline instead of one each.
+    shell: the larger copy, if already made with make_outline_mesh (for a mesh in several views).
     """
-    actor = plotter.add_mesh(make_outline_mesh(mesh, line_width), culling=culling, reset_camera=False, **kwargs)
+    if shell is None:
+        shell = make_outline_mesh(mesh, line_width)
+    actor = plotter.add_mesh(shell, culling=culling, reset_camera=False, **kwargs)
     actor.mapper.SetResolveCoincidentTopologyToPolygonOffset()
     actor.mapper.SetRelativeCoincidentTopologyPolygonOffsetParameters(0, depth_offset)
     # same camera framing with and without an outline
@@ -375,6 +401,36 @@ def add_colorbars(plotter, mappers, titles):
             title_font_size=7, label_font_size=7, n_labels=3, fmt="%g"
         )
 
+def take_screenshot(plotter, size, max_size=16384):
+    """
+    a screenshot of the plotter at `size` (width, height in pixels, any size), drawn once in a
+    window of that size. faster than vtk's tiles (its scale), above all without a graphics card,
+    where every tile draws all meshes again. past max_size pixels, or when the graphics card could
+    not draw that size, it is drawn in tiles at the next whole scale (so it comes out bigger).
+    """
+    w, h = plotter.window_size
+    if max(size) <= max_size:
+        # pyvista's window_size would also draw the scene
+        plotter.render_window.SetSize(*size)
+        plotter.render()
+        img = plotter.screenshot(transparent_background=True, return_img=True)
+        plotter.render_window.SetSize(w, h)
+        # the background is white, a picture that failed is black
+        if img[..., :3].any():
+            return img
+    plotter.render()
+    scale = int(np.ceil(max(size[0] / w, size[1] / h)))
+    return plotter.screenshot(transparent_background=True, return_img=True, scale=scale)
+
+def draws_lines(plotter):
+    """whether the plotter draws lines (tracts), whose width is in pixels and not in mm."""
+    for renderer in plotter.renderers:
+        for actor in renderer.actors.values():
+            mesh = getattr(getattr(actor, 'mapper', None), 'dataset', None)
+            if isinstance(mesh, pv.PolyData) and mesh.n_lines > 0:
+                return True
+    return False
+
 def shrink_screenshot(img, k):
     """averages k x k pixel blocks of a screenshot, each channel on its own as matplotlib's imshow
     does, so the figure looks as if imshow had shrunk it. imshow mixes the color under transparent
@@ -419,22 +475,33 @@ def finalize_plot(plotter, export_path, display_type, ax=None, cbar=True, cbar_i
         import matplotlib.cm as cm
         import matplotlib.colors as mcolors
 
-        # take screenshot of the 3d scene
-        plotter.render()
-        img = plotter.screenshot(transparent_background=True, return_img=True, scale=5)
+        # take screenshot of the 3d scene, with about twice the pixels the axes get at 300 dpi
+        # (matplotlib 3.11 takes much longer to draw bigger pictures): 5 times the window, made
+        # `shrink` times smaller
+        w, h = plotter.window_size
+        box = ax.get_window_extent()
+        px_per_inch = ax.figure.dpi * 5 * max(w / box.width, h / box.height)
+        shrink = min(16, max(1, int(px_per_inch / 600)))  # the sums fit uint16 up to 16
+        if draws_lines(plotter):
+            # lines a pixel wide (tracts) need more samples: drawn 5 times bigger, averaged below
+            # (after the plotter is closed, which takes less memory)
+            plotter.render()
+            img = plotter.screenshot(transparent_background=True, return_img=True, scale=5)
+            scale = 5 / shrink
+        else:
+            # surfaces are drawn at the size they are shown (the size shrink_screenshot gives),
+            # fxaa smooths their edges
+            plotter.enable_anti_aliasing('fxaa')
+            img = take_screenshot(plotter, (w * 5 // shrink, h * 5 // shrink))
+            scale = img.shape[1] / w
+            shrink = 1
         label_views = find_label_anchors(plotter, labels['views']) if labels and ax is not None else None
         plotter.close()
 
         # convert to matplotlib figure/axis
         ret_ax = ax
         ret_fig = None
-        shrink = 1
         if img is not None and ax is not None:
-            # about twice the pixels the axes get at 300 dpi are kept: matplotlib 3.11 takes three
-            # times as long as 3.10 to draw the full screenshot, which has four to five times that
-            box = ax.get_window_extent()
-            px_per_inch = ax.figure.dpi * max(img.shape[1] / box.width, img.shape[0] / box.height)
-            shrink = min(16, max(1, int(px_per_inch / 600)))  # the sums fit uint16 up to 16
             img = shrink_screenshot(img, shrink)
             ax.imshow(img)
             ax.axis('off')
@@ -498,7 +565,7 @@ def finalize_plot(plotter, export_path, display_type, ax=None, cbar=True, cbar_i
                 ax.apply_aspect(locator(ax, renderer))
             else:
                 ax.apply_aspect()
-            draw_labels(ax, labels, label_views, scale=5 / shrink)
+            draw_labels(ax, labels, label_views, scale=scale)
 
         # save the full matplotlib figure if path provided
         if export_path and ret_fig is not None:
