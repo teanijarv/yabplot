@@ -28,6 +28,7 @@ the script on the page is the script that ran. there is no second version of the
 | you press "plot" to draw | a figure takes seconds, so redrawing after every change would be slow |
 | a graphics card reset counts as a failed render | yabplot can save a figure with missing tracts and give no error |
 | names are renamed only after the user agrees, and only when they are the same apart from how they are written (`lh_bankssts_thickness` is `L_bankssts`) | a wrong guess would put a value on the wrong region. close spellings stay hints ("R_postcentral?"), as they mix up the hemispheres: `L_cuneus` is closest to `R_cuneus`. the renaming is part of the python code |
+| yabplot's warning about names that are not regions of the atlas is not shown (decided 2026-12-18) | the page lists these names, with hints, before the plot. the python code on the page still prints it |
 | connectome matrices go in as labelled DataFrames | yabplot 0.5.0 to 0.6.0 put the rows of unlabelled subcortical matrices on the wrong nodes |
 | figures are always on white, also in dark mode | yabplot saves transparent images with black text |
 | a volume is sampled on a real cortical surface, also when drawn on an inflated one | the inflated surfaces are not where the cortex is |
@@ -63,23 +64,27 @@ times in the app, with all 8 views (2026-12-15): most figures 6-16 s, `xtract_me
 
 checked again on 2026-12-18, after merging yabplot's `main` (0.7.0 before its release, matplotlib 3.11.2): the web tests, with the 3D view against the figure, and the page in Chromium (labels, color bar, the subcortical `aal3` as a connectome, zeros and equal values in cortical plots). the figure of the app and the same call in python now differ by 1/255 in a few pixels, as yabplot's own figures do from one run to the next since `main`'s changes (also without FXAA; before, they were the same to the pixel).
 
-on linux without a graphics card, in the app's image (docker on the Mac, ARM, Mesa in software, PyVista 0.49.3, VTK 9.7.2), with 2 cores and 4 GB as on Serve, 2026-12-18:
+on linux without a graphics card, in the app's image (docker on the Mac, ARM, Mesa in software, PyVista 0.49.3, VTK 9.7.2), with 2 cores and 4 GB as on Serve, 2026-12-18. the image draws on a virtual screen (Xvfb) since then; the EGL column is the image before:
 
-| on 2 cores | the image as it is (EGL) | with xvfb | 2026-12-15 |
+| on 2 cores | the image (Xvfb) | EGL alone | 2026-12-15 |
 |---|---|---|---|
-| subcortical, connectome, voxelwise, vertexwise | 11-19 s, 2.5-3.0 GB | 5-8 s, 1.7-2.1 GB | 20-34 s, 1.7-1.9 GB |
-| cortical, 8 views / 4 views | 19 / 9 s, 3.0 / 1.8 GB | 10 / 5 s, 1.9 / 1.4 GB | 60-67 s, up to 4.8 GB |
-| cortical, 8 views with labels | 28 s, 4.9 GB: **stopped with 4 GB** | 17 s, 3.3 GB | |
-| tracts: `xtract_tiny` / `small` / `medium` | 34 / 65 / 111 s, 2.0-2.7 GB | the same | 61-70 / 107 / 251 s, 2.8-4.4 GB |
-| tracts: `bundleseg_tiny` / `small` / `medium` / `large` | 29 / 48 / 85 / 153 s, 1.9-2.4 GB | the same | |
-| tracts: `hcp1065_tiny` | 107 s, 2.5 GB | the same | 266 s, 4.4 GB |
+| subcortical, connectome, voxelwise, vertexwise | 6-12 s, 1.7-2.1 GB | 11-19 s, 2.5-3.0 GB | 20-34 s, 1.7-1.9 GB |
+| cortical, 8 views / 4 views | 12 / 6 s, 2.0 / 1.3 GB | 19 / 9 s, 3.0 / 1.8 GB | 60-67 s, up to 4.8 GB |
+| cortical, 8 views with labels | 20 s, 3.3 GB | 28 s, 4.9 GB: **stopped with 4 GB** | |
+| tracts: `xtract_tiny` / `small` / `medium` | 31 / 65 / 105 s, 2.0-2.6 GB | the same | 61-70 / 107 / 251 s, 2.8-4.4 GB |
+| tracts: `bundleseg_tiny` / `small` / `medium` | 29 / 48 / 85 s, 1.9-2.2 GB | the same | |
+| tracts: `hcp1065_tiny` | 102 s, 2.5 GB | the same | 266 s, 4.4 GB |
+| left out online (over 2 minutes): `bundleseg_large` / `xtract_large` / `hcp1065_small` | 153 / 195 / 224 s, 2.4-3.4 GB | the same | |
+| left out online: `hcp1065_medium` | stopped with 4 GB after 6.6 minutes | | |
 | 3D view | 2-3 s, under 0.8 GB | the same | 1-3 s, under 0.7 GB |
 
-the image draws with EGL, without an X server. PyVista cannot do FXAA there, so when yabplot asks for it (surfaces, since `main`'s changes) it uses SSAA instead and warns: "VTK compiled with OSMesa/EGL does not properly support FXAA anti-aliasing and SSAA will be used instead." the page shows this under every figure. SSAA doubles the time of surface figures and adds 0.5-1 GB. with a virtual X server (xvfb) FXAA works: the figures look the same (0.4 % of the pixels of a cortical figure differ by more than 8/255) in half the time. tract figures ask for no FXAA, so they are the same in both. what to do is open, see 1 in [next.md](next.md).
+the whole container peaked at 3.4 GB (cortical labels), Xvfb itself at 72 MB. tract times were measured with EGL or with other renders running, and tract figures do not use FXAA.
+
+with EGL alone, PyVista cannot do FXAA, so when yabplot asks for it (surfaces, since `main`'s changes) it uses SSAA instead and warns: "VTK compiled with OSMesa/EGL does not properly support FXAA anti-aliasing and SSAA will be used instead." SSAA doubles the time of surface figures and adds 0.5-1 GB. with Xvfb, FXAA works: the figures look the same (0.4 % of the pixels of a cortical figure differ by more than 8/255) in half the time, without the warning. `start-script.sh` starts Xvfb before the app, as `xvfb-run` as the first process of a container waits forever. if Xvfb does not run, VTK falls back to EGL (checked): the figures are drawn, slower, and the warning is shown under them.
 
 the brain behind tracts and voxelwise data is back on linux (yabplot 3cbff4a). on 2026-12-15, before yabplot's changes, every cortical figure was stopped with 4 GB, and `xtract_medium` stopped the server too. labels draw every view again in flat colours to find where the names go, which costs 1.4 GB and 7-9 s for 8 cortical views here (1-2 s on the Mac).
 
-**not checked:** an Intel or AMD server, a real graphics card reset (only a made-up error message), and the "downloading" message, as all atlases were already there.
+**not checked:** an Intel or AMD server (the image check of `web-image.yml` runs there), a real graphics card reset (only a made-up error message), and the "downloading" message, as all atlases were already there.
 
 ## not included
 

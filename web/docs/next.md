@@ -8,15 +8,14 @@ the plan, as agreed on 2026-12-15 and 16, then what we know about each topic. ho
 
 - [x] a render that runs out of memory is stopped, and the server keeps running
 - [x] GitHub Actions builds the image for Intel/AMD and publishes it to ghcr.io (this is also the first check of the x86 image)
+- [x] the image draws on a virtual screen (Xvfb, started by `start-script.sh`), decided 2026-12-18. with EGL alone, PyVista turned yabplot's FXAA into SSAA: twice the time of surface figures, 0.5-1 GB more, and a warning from PyVista under every figure. if Xvfb does not run, VTK falls back to EGL, and that warning shows again. the image check of `web-image.yml` fails then
+- [x] the atlases left out online (`HEAVY` in `atlases.py`): those whose figure takes over 2 minutes on 2 cores, decided 2026-12-18. `xtract_medium` and `hcp1065_tiny` are offered again, `bundleseg_large` is left out (times in [overview.md](overview.md))
+- [x] every figure fits in 4 GB in the image, also cortical labels in 8 views (3.4 GB with Xvfb)
+- [x] Serve asks for a start script in the working folder of the image, and does not fetch an image again under a tag it has run before: the image starts with `start-script.sh`, and `web-image.yml` tags every image with its commit as well (`sha-1234abc`)
 - [ ] commit and push `web/` and `.github/workflows/web-image.yml` (the workflow then builds the image), and make the image on ghcr.io public, as Serve needs public code and images
-- [ ] create the project on Serve and add the app: the image, port 8000, private
-- [ ] decide how the image draws surfaces. it draws with EGL, where PyVista turns yabplot's FXAA into SSAA, which doubles the time of surface figures, adds 0.5-1 GB, and puts a warning from PyVista under every figure (measurements in [overview.md](overview.md)). the choices:
-  - xvfb in the image: FXAA works, the same figures in half the time, no warning. Xvfb has to start before the app, from a small start script, as `xvfb-run` as the first process of a container waits forever
-  - yabplot asks for no FXAA when VTK uses EGL: no warning, a change in yabplot, and edges as without smoothing, unless it asks for SSAA on purpose
-  - leave it, and leave the warning out of the page
-- [ ] test it on the default 2 vCPU and 4 GB. since yabplot's changes every figure fits, apart from cortical labels in 8 views as long as the image uses EGL (4.9 GB; 3.3 GB with xvfb)
-- [ ] more than 2 vCPU and 4 GB is probably not needed now: renders run one at a time, and the largest takes 3.3 GB with xvfb. ask serve@scilifelab.se only if people wait for each other
-- [ ] the atlases left out online (`HEAVY` in `atlases.py`): on 2 cores `xtract_medium` and `hcp1065_tiny` now take under 2 minutes, and the new `bundleseg_large` 2.5 minutes (it is not left out). a rule such as "left out above 2 minutes" would offer the first two and leave out `bundleseg_large`. `xtract_large`, `hcp1065_small` and `hcp1065_medium` were not measured
+- [ ] create the project on Serve and add the app: the image with its `sha-` tag, port 8000. "Private" is only for the one who made it; for the 2-3 people of section 2, "Link" (anyone with the link, not listed)
+- [ ] on Serve: draw the examples, and check that no figure shows the warning about FXAA (it would mean that Xvfb did not start). the log is in the menu of the app, "Logs"
+- [ ] more than 2 vCPU and 4 GB is probably not needed now: renders run one at a time, and the largest takes 3.4 GB. ask serve@scilifelab.se only if people wait for each other
 - [ ] Serve's answer on visitors uploading their own files (asked with the registration)
 
 ### 2. easier to use, before the link is public
@@ -132,7 +131,7 @@ what has to be done by hand:
 | a renamed or removed parameter | `options.py`. the tests fail until it is done |
 | a new style or other choice | the lists in `options.py`, such as `STYLES`. the tests do not notice this |
 | a new plot function | `options.py`, `detect.py`, and an example in `samples.py` |
-| a new atlas that takes minutes to draw | add it to `HEAVY` in `atlases.py`, so the online version leaves it out |
+| a new atlas whose figure takes over 2 minutes in the image (2 cores, 4 GB) | add it to `HEAVY` in `atlases.py`, so the online version leaves it out |
 
 the app also uses parts of yabplot that are not in the main namespace and could change without notice: `yabplot.data.GOODBOY`, `yabplot.data.get_surface_paths`, `yabplot.scene.get_view_configs`, `yabplot.mesh.load_bmesh` and `yabplot.utils.array_to_gifti`.
 

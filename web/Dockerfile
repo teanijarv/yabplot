@@ -3,9 +3,9 @@
 # Run:                              docker run -p 8000:8000 yabplot-web   (then open http://localhost:8000)
 FROM python:3.11-slim
 
-# OpenGL without a screen or graphics card: VTK draws with Mesa in software, through EGL
-RUN apt-get update && apt-get install -y --no-install-recommends libgl1 libegl1 \
-    && rm -rf /var/lib/apt/lists/*
+# OpenGL without a screen or graphics card: VTK draws with Mesa in software, on a virtual screen (Xvfb, see start-script.sh)
+RUN apt-get update && apt-get install -y --no-install-recommends libgl1 libegl1 xvfb \
+    && rm -rf /var/lib/apt/lists/* && mkdir -m 1777 /tmp/.X11-unix
 COPY --from=ghcr.io/astral-sh/uv:0.8.16 /uv /usr/local/bin/uv
 
 # hosts such as SciLifeLab Serve run the container as user 1000
@@ -28,5 +28,6 @@ RUN python web/atlases.py download
 
 COPY --chown=yabplot docs/assets/yabplot_logo.png docs/assets/
 COPY --chown=yabplot web web
+COPY --chown=yabplot --chmod=755 web/start-script.sh ./
 EXPOSE 8000
-CMD ["python", "web/app.py", "--online", "--host", "0.0.0.0", "--port", "8000", "--no-browser"]
+CMD ["./start-script.sh"]

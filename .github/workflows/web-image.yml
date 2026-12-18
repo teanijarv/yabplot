@@ -1,7 +1,8 @@
 name: web-image
 # Builds the Docker image of the web app (web/Dockerfile) for Intel/AMD servers, checks that it
 # draws figures, and publishes it as ghcr.io/<owner>/yabplot-web. SciLifeLab Serve runs it from there.
-# Tags: the version and `latest` for a release, the branch name for a push (e.g. `web-app`).
+# Tags: the version and `latest` for a release, the branch name for a push (e.g. `web-app`), and the commit
+# (`sha-1234abc`), as Serve does not fetch an image again under a tag it has run before.
 on:
   release:
     types: [published]
@@ -32,6 +33,7 @@ jobs:
           tags: |
             type=semver,pattern={{version}}
             type=ref,event=branch
+            type=sha
 
       - name: Build
         uses: docker/build-push-action@v6
@@ -71,6 +73,7 @@ jobs:
                   job = call(f"jobs/{job['id']}")
               print(settings['plot'], job['state'], f"{job['seconds']} s", job['error'] or '')
               assert job['state'] == 'done', job['error']
+              assert not job['warnings'], job['warnings']  # e.g. PyVista's, about FXAA, when Xvfb is not running
           EOF
 
       - name: Log of the app

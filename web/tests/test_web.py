@@ -157,8 +157,8 @@ def test_online_leaves_out_heavy_atlases():
     try:
         with TestClient(web.app) as client:
             offered = client.get('/api/options').json()
-            assert offered['online'] and 'xtract_medium' not in [a['name'] for a in offered['atlases']['tracts']]
-            job = client.post('/api/render', json={'plot': 'tracts', 'atlas': 'xtract_medium'})
+            assert offered['online'] and 'bundleseg_large' not in [a['name'] for a in offered['atlases']['tracts']]
+            job = client.post('/api/render', json={'plot': 'tracts', 'atlas': 'bundleseg_large'})
             assert job.status_code == 422 and 'takes minutes' in job.json()['detail']
     finally:
         web.app.state.online = False

@@ -54,13 +54,13 @@ uv run --project web web/atlases.py       # rebuild atlases.json after a change 
 
 1. if the atlas registry changed: run `atlases.py` and commit `atlases.json` before the release, so that the image of the release has the right names
 2. the web tests pass on the release commit
-3. after the release: `web-image.yml` built and published `ghcr.io/teanijarv/yabplot-web` with the version, the app on Serve runs that image, and the online page draws an example
+3. after the release: `web-image.yml` built and published `ghcr.io/teanijarv/yabplot-web` with the version, the app on Serve is set to that tag (its settings, "Image", then "Update"), and the online page draws an example
 
 `static/vendor/` holds three.js 0.180.0 (MIT) and `static/fonts/` Roboto and Roboto Mono (OFL), so the page needs no other servers.
 
 ## online
 
-`--online` gives the limits of a public server: no atlases that take minutes to draw without a graphics card (all `hcp1065` atlases, `xtract_medium` and `xtract_large`, see `HEAVY` in `atlases.py`), uploads up to 100 MB, renders stopped after 5 minutes, at most 5 waiting, and a note on the page that files are deleted after an hour.
+`--online` gives the limits of a public server: no atlases whose figure takes over 2 minutes without a graphics card (`bundleseg_large`, `xtract_large`, `hcp1065_small` and `hcp1065_medium`, see `HEAVY` in `atlases.py`), uploads up to 100 MB, renders stopped after 5 minutes, at most 5 waiting, and a note on the page that files are deleted after an hour.
 
 `Dockerfile` runs the app like that, with the atlases inside the image. from the root of the repo:
 
@@ -69,6 +69,6 @@ docker build -f web/Dockerfile -t yabplot-web .
 docker run -p 8000:8000 yabplot-web     # then open http://localhost:8000
 ```
 
-it runs as user 1000 on port 8000, as SciLifeLab Serve asks. without a graphics card a figure takes 10-30 s on 2 cores and up to 3 GB of memory, tract figures 30 s to 2.5 minutes (more in [docs/overview.md](docs/overview.md)). with 4 GB, labels on a cortical figure with 8 views run out of memory. a render that runs out of memory is stopped, and the server keeps running.
+it runs as user 1000 on port 8000 and starts with `start-script.sh`, as SciLifeLab Serve asks. the script starts a virtual screen (Xvfb) for VTK before the app: without it, VTK draws through EGL, where PyVista replaces yabplot's FXAA with SSAA, which takes twice as long and shows a warning under every figure. without a graphics card a figure takes 6-20 s on 2 cores and up to 3.4 GB of memory, tract figures 30 s to 2 minutes (more in [docs/overview.md](docs/overview.md)). a render that runs out of memory is stopped, and the server keeps running.
 
-`.github/workflows/web-image.yml` builds the image for Intel/AMD, checks that it draws figures with 2 cores and 4 GB, and publishes it as `ghcr.io/teanijarv/yabplot-web`: tagged with the version and `latest` for a release, and `web-app` for a push to that branch.
+`.github/workflows/web-image.yml` builds the image for Intel/AMD, checks that it draws figures with 2 cores and 4 GB, and publishes it as `ghcr.io/teanijarv/yabplot-web`: tagged with the version and `latest` for a release, `web-app` for a push to that branch, and the commit (`sha-1234abc`) for both. Serve does not fetch an image again under a tag it has run before, so it is given the version or the commit.

@@ -1,0 +1,7 @@
+#!/bin/sh
+# starts the app in the Docker image (SciLifeLab Serve asks for a start script in the working folder).
+# VTK draws on a virtual screen: through EGL alone, PyVista replaces yabplot's FXAA with SSAA, which takes
+# twice the time and up to 1 GB more. Xvfb is started here, as xvfb-run as the first process waits forever
+Xvfb :99 -screen 0 1920x1080x24 -nolisten tcp &
+export DISPLAY=:99
+exec python web/app.py --online --host 0.0.0.0 --port 8000 --no-browser

@@ -108,9 +108,11 @@ def main(kind):
             # yabplot explains wrong input with these, anything else is unexpected
             expected = isinstance(e, (ValueError, RuntimeError, FileNotFoundError))
             result['error'] = str(e) if expected else f'{type(e).__name__}: {e}'
+    # names that are not in the atlas are listed on the page before the plot
     result['warnings'] = list(dict.fromkeys(
         str(w.message).removeprefix('[WARNING] ') for w in caught
-        if 'yabplot' in Path(w.filename).parts and issubclass(w.category, UserWarning)))
+        if 'yabplot' in Path(w.filename).parts and issubclass(w.category, UserWarning)
+        and ' names are not regions of ' not in str(w.message)))
     Path('result.json').write_text(json.dumps(result), encoding='utf-8')
 
 
