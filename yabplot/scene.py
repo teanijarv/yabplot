@@ -236,9 +236,11 @@ def setup_plotter(sel_views, layout, figsize, display_type, needs_bottom_row=Tru
                          off_screen=(display_type != 'interactive'),
                          window_size=actual_size, border=False)
     plotter.set_background('white')
-    # pyvista's 8x multisampling adds nothing to the scale=5 screenshots, doubles the render time
-    # without a graphics card, and there drops the see-through brain behind depth-peeled meshes
-    if display_type != 'interactive': plotter.disable_anti_aliasing()
+    # pyvista's 8x multisampling doubles the render time without a graphics card, and there drops
+    # the see-through brain behind depth-peeled meshes. the scale=5 screenshot of 'matplotlib' is
+    # smooth without it; the window-size pictures of 'pyvista' and 'object' get the cheap fxaa
+    if display_type == 'matplotlib': plotter.disable_anti_aliasing()
+    elif display_type != 'interactive': plotter.enable_anti_aliasing('fxaa')
     return plotter, ncols, nrows
 
 def add_shader(actor, name):
@@ -374,22 +376,16 @@ def add_colorbars(plotter, mappers, titles):
         )
 
 def shrink_screenshot(img, k):
-    """averages k x k pixel blocks of an rgba screenshot, weighted by alpha, so the edges against
-    the transparent background keep their color."""
-    if k <= 1 or img.shape[2] != 4: return img
+    """averages k x k pixel blocks of a screenshot, each channel on its own as matplotlib's imshow
+    does, so the figure looks as if imshow had shrunk it. imshow mixes the color under transparent
+    pixels (the white background) into the edges, so it has to stay white."""
+    if k <= 1: return img
     h, w = img.shape[0] // k * k, img.shape[1] // k * k
-    color = np.zeros((h // k, w // k, 3), np.uint16)
-    alpha = np.zeros((h // k, w // k, 1), np.uint16)
+    total = np.zeros((h // k, w // k, img.shape[2]), np.uint16)
     for i in range(k):
         for j in range(k):
-            part = img[i:h:k, j:w:k]
-            a = part[..., 3:].astype(np.uint16)
-            color += part[..., :3] * a // 255
-            alpha += a
-    out = np.empty((h // k, w // k, 4), np.uint8)
-    out[..., :3] = np.round(color * np.float32(255) / np.maximum(alpha, 1)).clip(0, 255)
-    out[..., 3:] = (alpha + k * k // 2) // (k * k)
-    return out
+            total += img[i:h:k, j:w:k]
+    return ((total + k * k // 2) // (k * k)).astype(np.uint8)
 
 def finalize_plot(plotter, export_path, display_type, ax=None, cbar=True, cbar_info=None,
                   cbar_kwargs=None, labels=None):

@@ -1680,9 +1680,9 @@ def plot_connectome(matrix=None, atlas=None, custom_atlas_path=None,
         Look of the labels: 'fontsize' (in points, default 5), 'color' (of the text, default black),
         'halo' (outline around the text, default white, None for none), 'line_color' and
         'line_width' (of the callout lines, default '#333333' and 0.4).
-    category : {'cortical', 'subcortical'}, optional
-        which kind of atlas `atlas` is. only needed for names that are both, like 'aal3'
-        (cortical unless given). found from the files for `custom_atlas_path`.
+    category : str or None, optional
+        Which kind of atlas `atlas` is, 'cortical' or 'subcortical'. Only needed for names that
+        are both, like 'aal3' (cortical unless given). Found from the files for `custom_atlas_path`.
 
     returns
     -------

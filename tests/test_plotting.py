@@ -53,6 +53,18 @@ def test_views():
     with pytest.raises(ValueError, match="unknown views"):
         get_view_configs(['left_lateral', 'lateral_left'])
 
+def test_shrink_screenshot():
+    """Verify that the shrink averages each channel and keeps the white under transparent pixels."""
+    from yabplot.scene import shrink_screenshot
+    img = np.full((4, 4, 4), 255, np.uint8)
+    img[..., 3] = 0
+    img[:2, :2] = [200, 0, 0, 255]
+    img[2:, 2:, 3] = [[255, 255], [0, 0]]
+    out = shrink_screenshot(img, 2)
+    assert out[0, 0].tolist() == [200, 0, 0, 255]
+    assert out[0, 1].tolist() == [255, 255, 255, 0]
+    assert out[1, 1].tolist() == [255, 255, 255, 128]
+
 def test_plot_cortical():
     """Smoke test: verify that plot_cortical renders with standard atlas and a named nan_color."""
     yab.plot_cortical(atlas='aparc', nan_color='lightgray', display_type='matplotlib')
