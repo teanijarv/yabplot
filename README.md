@@ -5,19 +5,21 @@
 [![PyPI version](https://img.shields.io/pypi/v/yabplot.svg)](https://pypi.org/project/yabplot/)
 [![Docs](https://github.com/teanijarv/yabplot/actions/workflows/docs.yml/badge.svg)](https://teanijarv.github.io/yabplot/)
 [![Tests](https://github.com/teanijarv/yabplot/actions/workflows/tests.yml/badge.svg)](https://github.com/teanijarv/yabplot/actions/workflows/tests.yml)
+[![Data](https://github.com/teanijarv/yabplot/actions/workflows/check-data.yml/badge.svg)](https://github.com/teanijarv/yabplot/actions/workflows/check-data.yml)
 [![JOSS](https://joss.theoj.org/papers/10.21105/joss.11157/status.svg)](https://doi.org/10.21105/joss.11157)
 
-**yabplot** is a Python library for creating publication-quality 3D brain visualizations. it provides a unified interface for cortical regions, subcortical structures, white matter bundles, connectomes, voxel-wise maps, and vertex-wise maps.
+**yabplot** is a Python library for creating publication-quality brain figures, from shaded 3D renders to illustration-like 2D styles. it provides a unified interface for cortical regions, subcortical structures, white matter bundles, connectomes, voxel-wise maps, and vertex-wise maps.
 
-the idea is simple. while there are already amazing visualization tools available, they often focus on specific domains—using one tool for white matter tracts and another for cortical surfaces inevitably leads to inconsistent styles. i wanted a unified, simple-to-use tool that enables me (and hopefully others) to perform most brain visualizations in a single place. recognizing that neuroscience evolves daily, i designed **yabplot** to be modular: it supports standard pre-packaged atlases out of the box, but easily accepts any custom parcellation or tractography dataset you might need. moreover, it enables to plot volumetric data either voxel-wise or by projecting the data to cortical surface or white matter tracts.
+the idea is simple. while there are already amazing visualization tools available, they often focus on specific domains—using one tool for white matter tracts and another for cortical surfaces inevitably leads to inconsistent styles. i wanted a unified, simple-to-use tool that enables me (and hopefully others) to perform most brain visualizations in a single place. recognizing that neuroscience evolves daily, i designed **yabplot** to be modular: it supports standard pre-packaged atlases out of the box, but easily accepts any custom parcellation or tractography dataset you might need. it can also plot volumetric data voxel-wise, or project it onto the cortical surface or white matter tracts.
 
 ## features
 
 * **unified plotting API:** plot cortical regions, vertex-wise maps, subcortical structures, voxel-wise maps, white-matter tracts, and connectomes with a consistent interface.
-* **pre-packaged resources:** access commonly used atlases and meshes on demand, including schaefer, brainnetome, aparc, aseg, musus100, and xtract atlases.
+* **pre-packaged resources:** access commonly used atlases and meshes on demand, including schaefer, glasser, aparc, dkt, destrieux, aseg, tian, aal3, musus100, xtract and bundleseg atlases, and brain meshes with cerebellum and brainstem.
 * **flexible data mapping:** pass data as arrays for strict ordering or dictionaries for partial/name-based mapping.
 * **custom atlases:** build and use custom cortical parcellations, subcortical segmentations, and tractography datasets.
 * **volume projection:** project nifti images to cortical surfaces or tractograms for vertex-wise and tractometry visualizations, or plot the volumes voxel-wise.
+* **styles:** shaded 3D looks (`default`, `matte`, `sculpted`, `soft`) or flat, outlined ones that look like 2D illustrations (`flat`, `toon`), the same for every plot type.
 * **publication-oriented output:** generate static figures, saved images, and interactive 3D views.
 
 ## installation
@@ -32,9 +34,11 @@ pip install yabplot # to install
 pip install yabplot --upgrade # to update
 ```
 
-dependencies: python 3.11 with ipywidgets, nest_asyncio, nibabel, matplotlib, pandas, pooch, pyvista, scikit-image, trame, trame-vtk, trame-vuetify
+requires python 3.10 or newer; pip and uv install the dependencies automatically.
 
 (Connectome Workbench (`wb_command`) is a requirement to create custom cortical atlases unless you plan to only use pre-loaded atlases; see more in docs)
+
+atlases and brain meshes are downloaded on first use from [yabplot-data](https://github.com/teanijarv/yabplot-data) and kept in a local cache; each comes with its own licence there.
 
 
 ## quick start
@@ -93,9 +97,9 @@ ax = yab.plot_vertexwise(lh_mesh, rh_mesh, cmap='viridis', vminmax=[-10, 10],
                     views=['left_lateral', 'left_medial'])
 
 # plotting volume voxel-wise 
-threshold = '99.5%'
+threshold = '99%'
 nii_path = 'path/to/yourdata.nii.gz'
-ax = yab.plot_voxelwise(nii_path, threshold='99%', cmap='Reds',
+ax = yab.plot_voxelwise(nii_path, threshold=threshold, cmap='Reds',
     views=['left_lateral', 'superior', 'anterior'])
 
 ```
