@@ -32,7 +32,7 @@ from .mesh import (
 
 from .scene import (
     get_view_configs, prepare_plotter, setup_plotter, add_context_to_view,
-    set_camera, finalize_plot, get_shading_preset, add_colorbars,
+    set_camera, finalize_plot, get_shading_preset,
     add_shader, get_outline_kwargs, add_outline_to_view, add_region_outlines_to_view
 )
 
@@ -139,7 +139,7 @@ def _build_contour_layers(contours, lh_v, lh_f, rh_v, rh_f,
 
 
 def _render_cortical_views(lh_v, lh_f, lh_vals, rh_v, rh_f, rh_vals, is_cat,
-                           ax, cbar_kwargs,
+                           ax, cbar, cbar_kwargs,
                            views, layout, figsize, cmap, vminmax, nan_color,
                            style, zoom, proc_vertices, display_type, export_path,
                            lut_colors=None, max_id=None,
@@ -185,8 +185,9 @@ def _render_cortical_views(lh_v, lh_f, lh_vals, rh_v, rh_f, rh_vals, is_cat,
     # plotter setup
     sel_views = get_view_configs(views)
     ax, display_type, figsize = prepare_plotter(ax, display_type, sel_views, layout, figsize,
-                                                label_view_width(labels))
-    plotter, ncols, nrows = setup_plotter(sel_views, layout, figsize, display_type)
+                                                label_view_width(labels), cbar)
+    plotter, ncols, nrows = setup_plotter(sel_views, layout, figsize, display_type,
+                                          needs_bottom_row=not is_cat, cbar=cbar)
     shading_params = get_shading_preset(style)
     outline_kwargs = get_outline_kwargs(outline, style)
     scalar_bar_mapper = None
@@ -254,13 +255,10 @@ def _render_cortical_views(lh_v, lh_f, lh_vals, rh_v, rh_f, rh_vals, is_cat,
 
     cbar_info = []
     if not is_cat and scalar_bar_mapper:
-        if display_type != 'matplotlib':
-            add_colorbars(plotter, [scalar_bar_mapper], [''], nrows, figsize)
-        else:
-            cbar_info.append({'cmap': cmap, 'vminmax': [vmin, vmax]})
+        cbar_info.append({'mapper': scalar_bar_mapper, 'cmap': cmap, 'vminmax': [vmin, vmax]})
 
-    return finalize_plot(plotter, export_path, display_type, ax=ax, cbar_info=cbar_info, cbar_kwargs=cbar_kwargs,
-                         labels=labels)
+    return finalize_plot(plotter, export_path, display_type, ax=ax, cbar=cbar, cbar_info=cbar_info,
+                         cbar_kwargs=cbar_kwargs, labels=labels)
 
 
 def get_base_name(name):
@@ -280,7 +278,8 @@ def get_base_name(name):
 
 ### PLOT FOR ATLAS-BASED CORTICAL DATA ###
 
-def plot_cortical(data=None, atlas=None, custom_atlas_path=None, ax=None, cbar_kwargs=None, views=None, layout=None,
+def plot_cortical(data=None, atlas=None, custom_atlas_path=None,
+                  ax=None, cbar=True, cbar_kwargs=None, views=None, layout=None,
                   bmesh='midthickness', figsize=None, cmap='coolwarm', vminmax=[None, None],
                   nan_color=(1.0, 1.0, 1.0), style='default', zoom=1.2, proc_vertices='sharp',
                   display_type='matplotlib', export_path=None, contours=False, outline=None,
@@ -305,6 +304,14 @@ def plot_cortical(data=None, atlas=None, custom_atlas_path=None, ax=None, cbar_k
     custom_atlas_path : str, optional
         Path to a local directory containing custom atlas files. The directory must
         contain a CSV mapping regions to vertices and a LUT text file. If provided, `atlas` is ignored.
+    ax : matplotlib.axes.Axes, optional
+        Matplotlib axis to render into if display_type is 'matplotlib'.
+    cbar : bool or 'hidden', optional
+        Whether to draw the colorbar. False leaves it out. 'hidden' leaves its room empty, so the
+        brain has the same size and place as in a plot with a colorbar, e.g. to line up brains that
+        share one colorbar. Default is True.
+    cbar_kwargs : dict, optional
+        Arguments passed to the colorbar (`matplotlib.pyplot.colorbar`).
     views : list of str, optional
         Views to display. Can be a list of presets ('left_lateral', 'right_medial', etc.)
         or a dictionary of camera configurations. Defaults to all views.
@@ -440,7 +447,7 @@ def plot_cortical(data=None, atlas=None, custom_atlas_path=None, ax=None, cbar_k
 
     # render
     return _render_cortical_views(
-        lh_v, lh_f, lh_vals_raw, rh_v, rh_f, rh_vals_raw, is_cat, ax, cbar_kwargs,
+        lh_v, lh_f, lh_vals_raw, rh_v, rh_f, rh_vals_raw, is_cat, ax, cbar, cbar_kwargs,
         views, layout, figsize, cmap, vminmax, nan_color, style,
         zoom, proc_vertices, display_type, export_path, lut_colors, max_id,
         contour_layers, outline, extra_meshes, region_labels, vertex_regions
@@ -450,7 +457,8 @@ def plot_cortical(data=None, atlas=None, custom_atlas_path=None, ax=None, cbar_k
 
 ### PLOT FOR VERTEX-WISE CORTICAL DATA ###
 
-def plot_vertexwise(lh, rh, scalars='Data', ax=None, cbar_kwargs=None, views=None, layout=None, figsize=None,
+def plot_vertexwise(lh, rh, scalars='Data',
+                    ax=None, cbar=True, cbar_kwargs=None, views=None, layout=None, figsize=None,
                     cmap='coolwarm', vminmax=[None, None], nan_color=(1.0, 1.0, 1.0), style='default', zoom=1.2,
                     display_type='matplotlib', export_path=None, lut=None, proc_vertices='sharp', outline=None,
                     labels=None, label_style='callouts', label_kwargs=None):
@@ -470,6 +478,14 @@ def plot_vertexwise(lh, rh, scalars='Data', ax=None, cbar_kwargs=None, views=Non
     scalars : str, optional
         The string key corresponding to the scalar data array in the PyVista
         point data dictionary. Default is 'Data'.
+    ax : matplotlib.axes.Axes, optional
+        Matplotlib axis to render into if display_type is 'matplotlib'.
+    cbar : bool or 'hidden', optional
+        Whether to draw the colorbar. False leaves it out. 'hidden' leaves its room empty, so the
+        brain has the same size and place as in a plot with a colorbar, e.g. to line up brains that
+        share one colorbar. Default is True.
+    cbar_kwargs : dict, optional
+        Arguments passed to the colorbar (`matplotlib.pyplot.colorbar`).
     views : list of str, optional
         Can be a list of presets ('left_lateral', 'right_medial', etc.)
         or a dictionary of camera configurations. Defaults to all views.
@@ -617,7 +633,7 @@ def plot_vertexwise(lh, rh, scalars='Data', ax=None, cbar_kwargs=None, views=Non
 
     # render
     return _render_cortical_views(
-        lh_v, lh_f, lh_vals_raw, rh_v, rh_f, rh_vals_raw, is_cat, ax, cbar_kwargs,
+        lh_v, lh_f, lh_vals_raw, rh_v, rh_f, rh_vals_raw, is_cat, ax, cbar, cbar_kwargs,
         views, layout, figsize, cmap, vminmax, nan_color, style,
         zoom, proc_vertices, display_type, export_path, lut_colors=lut, max_id=max_id,
         outline=outline, labels=region_labels, vertex_regions=vertex_regions
@@ -627,7 +643,8 @@ def plot_vertexwise(lh, rh, scalars='Data', ax=None, cbar_kwargs=None, views=Non
 
 ### PLOT FOR ATLAS-BASED SUBCORTICAL DATA ###
 
-def plot_subcortical(data=None, atlas=None, custom_atlas_path=None, ax=None, cbar_kwargs=None, views=None, layout=None,
+def plot_subcortical(data=None, atlas=None, custom_atlas_path=None,
+                     ax=None, cbar=True, cbar_kwargs=None, views=None, layout=None,
                      figsize=None, cmap=None, vminmax=[None, None], nan_color='#cccccc',
                      nan_alpha=1.0, style='default', bmesh='midthickness',
                      bmesh_alpha=0.15, bmesh_color='lightgray', zoom=1.2, display_type='matplotlib',
@@ -653,6 +670,14 @@ def plot_subcortical(data=None, atlas=None, custom_atlas_path=None, ax=None, cba
         Defaults to 'aseg' if neither atlas nor custom_atlas_path is provided.
     custom_atlas_path : str, optional
         Path to a local directory containing .vtk or .gii mesh files for each region.
+    ax : matplotlib.axes.Axes, optional
+        Matplotlib axis to render into if display_type is 'matplotlib'.
+    cbar : bool or 'hidden', optional
+        Whether to draw the colorbar. False leaves it out. 'hidden' leaves its room empty, so the
+        brain has the same size and place as in a plot with a colorbar, e.g. to line up brains that
+        share one colorbar. Default is True.
+    cbar_kwargs : dict, optional
+        Arguments passed to the colorbar (`matplotlib.pyplot.colorbar`).
     views : list of str, optional
         Views to display. Can be a list of presets ('left_lateral', 'right_medial', etc.)
         or a dictionary of camera configurations. Defaults to all views.
@@ -715,8 +740,8 @@ def plot_subcortical(data=None, atlas=None, custom_atlas_path=None, ax=None, cba
         region + view is opened and the axes are returned as a list.
         All renders share the same camera framing, so regions keep their relative
         position and size, and the same size: `figsize` if given, else 3.5 x 3 inches.
-        `ax`, `layout`, `display_type` and `cbar_kwargs` are not used in this mode and
-        no colorbar is drawn. Default is False.
+        `ax`, `layout`, `display_type`, `cbar` and `cbar_kwargs` are not used in this mode
+        and no colorbar is drawn. Default is False.
     shared_hemisphere_colors : bool, optional
         If True, bilateral region pairs (e.g. ``putamen_l`` / ``putamen_r``) are drawn
         in the same color, so each structure reads as one color across both hemispheres.
@@ -916,10 +941,10 @@ def plot_subcortical(data=None, atlas=None, custom_atlas_path=None, ax=None, cba
     region_labels = start_labels(labels, rmesh_names, label_style, label_kwargs,
                                  values=d_data if data is not None else None)
     ax, display_type, figsize = prepare_plotter(ax, display_type, sel_views, layout, figsize,
-                                                label_view_width(region_labels))
+                                                label_view_width(region_labels), cbar)
     needs_bottom = (data is not None)
     plotter, ncols, nrows = setup_plotter(sel_views, layout, figsize, display_type,
-                                          needs_bottom_row=needs_bottom)
+                                          needs_bottom_row=needs_bottom, cbar=cbar)
     scalar_bar_mapper = None
 
     # pre-calculate side tokens for all meshes to avoid regex in loops
@@ -979,13 +1004,10 @@ def plot_subcortical(data=None, atlas=None, custom_atlas_path=None, ax=None, cba
     # colorbar
     cbar_info = []
     if needs_bottom and scalar_bar_mapper:
-        if display_type != 'matplotlib':
-            add_colorbars(plotter, [scalar_bar_mapper], [''], nrows, figsize)
-        else:
-            cbar_info.append({'cmap': cmap, 'vminmax': c_vlim})
+        cbar_info.append({'mapper': scalar_bar_mapper, 'cmap': cmap, 'vminmax': c_vlim})
 
-    return finalize_plot(plotter, export_path, display_type, ax=ax, cbar_info=cbar_info, cbar_kwargs=cbar_kwargs,
-                         labels=region_labels)
+    return finalize_plot(plotter, export_path, display_type, ax=ax, cbar=cbar, cbar_info=cbar_info,
+                         cbar_kwargs=cbar_kwargs, labels=region_labels)
 
 
 
@@ -1054,7 +1076,8 @@ def _retrieve_static_mesh(category, fpath, **kwargs):
         print(f"failed to load {category} mesh {fpath}: {e}")
         return None
 
-def plot_tracts(data=None, atlas=None, custom_atlas_path=None, ax=None, cbar_kwargs=None, views=None, layout=None,
+def plot_tracts(data=None, atlas=None, custom_atlas_path=None,
+                ax=None, cbar=True, cbar_kwargs=None, views=None, layout=None,
                 figsize=None, cmap='coolwarm', alpha=1.0, vminmax=[None, None],
                 nan_color='#BDBDBD', nan_alpha=1.0, style='default',
                 bmesh='midthickness', bmesh_alpha=0.15, bmesh_color='lightgray',
@@ -1081,6 +1104,14 @@ def plot_tracts(data=None, atlas=None, custom_atlas_path=None, ax=None, cbar_kwa
         Defaults to 'xtract_tiny'.
     custom_atlas_path : str, optional
         Path to a local directory containing .trk files for each tract.
+    ax : matplotlib.axes.Axes, optional
+        Matplotlib axis to render into if display_type is 'matplotlib'.
+    cbar : bool or 'hidden', optional
+        Whether to draw the colorbar. False leaves it out. 'hidden' leaves its room empty, so the
+        brain has the same size and place as in a plot with a colorbar, e.g. to line up brains that
+        share one colorbar. Default is True.
+    cbar_kwargs : dict, optional
+        Arguments passed to the colorbar (`matplotlib.pyplot.colorbar`).
     views : list of str, optional
         Views to display. Can be a list of presets ('left_lateral', 'right_medial', etc.)
         or a dictionary of camera configurations. Defaults to all views.
@@ -1204,11 +1235,11 @@ def plot_tracts(data=None, atlas=None, custom_atlas_path=None, ax=None, cbar_kwa
     region_labels = start_labels(labels, tract_names, label_style, label_kwargs,
                                  values=d_data if data is not None else None)
     ax, display_type, figsize = prepare_plotter(ax, display_type, sel_views, layout, figsize,
-                                                label_view_width(region_labels))
+                                                label_view_width(region_labels), cbar)
 
     needs_bottom = (data is not None and not orientation_coloring)
     plotter, ncols, nrows = setup_plotter(sel_views, layout, figsize, display_type,
-                                           needs_bottom_row=needs_bottom)
+                                           needs_bottom_row=needs_bottom, cbar=cbar)
     plotter.enable_depth_peeling(number_of_peels=10)
     plotter.enable_anti_aliasing('msaa') # smooth lines
     shading_params = get_shading_preset(style)
@@ -1321,14 +1352,11 @@ def plot_tracts(data=None, atlas=None, custom_atlas_path=None, ax=None, cbar_kwa
     # colorbar
     cbar_info = []
     if needs_bottom and scalar_bar_mapper:
-        if display_type != 'matplotlib':
-            add_colorbars(plotter, [scalar_bar_mapper], [''], nrows, figsize)
-        else:
-            cbar_info.append({'cmap': cmap, 'vminmax': c_vlim})
+        cbar_info.append({'mapper': scalar_bar_mapper, 'cmap': cmap, 'vminmax': c_vlim})
 
     # finalize
-    ret_val = finalize_plot(plotter, export_path, display_type, ax=ax, cbar_info=cbar_info, cbar_kwargs=cbar_kwargs,
-                            labels=region_labels)
+    ret_val = finalize_plot(plotter, export_path, display_type, ax=ax, cbar=cbar,
+                            cbar_info=cbar_info, cbar_kwargs=cbar_kwargs, labels=region_labels)
 
     if display_type != 'interactive':
         del plotter
@@ -1526,7 +1554,8 @@ def _build_edges(mat, actual_thresh, directed, centroids, region_names, edge_cur
     return edges_poly.tube(scalars='TubeRadius', absolute=True), np.nanmin(all_scalars), np.nanmax(all_scalars)
 
 
-def plot_connectome(matrix=None, atlas=None, custom_atlas_path=None, ax=None, cbar_kwargs=None, views=None, layout=None,
+def plot_connectome(matrix=None, atlas=None, custom_atlas_path=None,
+                    ax=None, cbar=True, cbar_kwargs=None, views=None, layout=None,
                     figsize=None, node_color='strength', node_size='strength', node_cmap='binary',
                     node_vminmax=[None, None], edge_threshold='95%', edge_thickness='weight',
                     edge_scaling=1.0, edge_cmap='coolwarm', edge_color=None, edge_alpha=1.0,
@@ -1549,6 +1578,14 @@ def plot_connectome(matrix=None, atlas=None, custom_atlas_path=None, ax=None, cb
         name of the atlas mapping the regions (e.g., 'aparc', 'aseg').
     custom_atlas_path : str, optional
         path to custom atlas files if bypassing the built-in registry.
+    ax : matplotlib.axes.Axes, optional
+        Matplotlib axis to render into if display_type is 'matplotlib'.
+    cbar : bool or 'hidden', optional
+        Whether to draw the colorbars. False leaves them out. 'hidden' leaves their room empty, so
+        the brain has the same size and place as in a plot with colorbars, e.g. to line up brains
+        that share one colorbar. Default is True.
+    cbar_kwargs : dict, optional
+        Arguments passed to the colorbar (`matplotlib.pyplot.colorbar`).
     views : list of str, optional
         list of views to render (e.g., ['left_lateral', 'superior']).
     layout : tuple, optional
@@ -1753,13 +1790,14 @@ def plot_connectome(matrix=None, atlas=None, custom_atlas_path=None, ax=None, cb
     sel_views = get_view_configs(views)
     region_labels = start_labels(labels, region_names, label_style, label_kwargs)
     ax, display_type, figsize = prepare_plotter(ax, display_type, sel_views, layout, figsize,
-                                                label_view_width(region_labels))
+                                                label_view_width(region_labels), cbar)
 
     is_edge_mapped = (merged_edges is not None) and (edge_color is None)
     edge_metric_name = "data" if edge_thickness == 'weight' else None
     needs_bottom = is_node_mapped or is_edge_mapped or size_name or edge_metric_name
 
-    plotter, ncols, nrows = setup_plotter(sel_views, layout, figsize, display_type, needs_bottom_row=needs_bottom)
+    plotter, ncols, nrows = setup_plotter(sel_views, layout, figsize, display_type,
+                                          needs_bottom_row=needs_bottom, cbar=cbar)
     shading_params = get_shading_preset(style)
     outline_kwargs = get_outline_kwargs(outline, style, line_width=0.4)
     node_mapper, edge_mapper = None, None
@@ -1814,22 +1852,20 @@ def plot_connectome(matrix=None, atlas=None, custom_atlas_path=None, ax=None, cb
         edge_title = "edge weights" if is_edge_mapped else "edges"
         node_title = f"node {color_name}" if is_node_mapped and color_name else "nodes"
 
-        if display_type != 'matplotlib':
-            add_colorbars(plotter=plotter, mappers=[edge_mapper, node_mapper],
-                          titles=[edge_title, node_title], nrows=nrows, figsize=figsize)
-        else:
-            if edge_mapper is not None:
-                cbar_info.append({'cmap': edge_cmap, 'vminmax': [e_vmin, e_vmax], 'title': edge_title})
-            if node_mapper is not None:
-                cbar_info.append({'cmap': node_cmap, 'vminmax': [n_vmin, n_vmax], 'title': node_title})
+        if edge_mapper is not None:
+            cbar_info.append({'mapper': edge_mapper, 'cmap': edge_cmap, 'vminmax': [e_vmin, e_vmax],
+                              'title': edge_title})
+        if node_mapper is not None:
+            cbar_info.append({'mapper': node_mapper, 'cmap': node_cmap, 'vminmax': [n_vmin, n_vmax],
+                              'title': node_title})
 
-    return finalize_plot(plotter, export_path=export_path, display_type=display_type, ax=ax, cbar_info=cbar_info,
-                         cbar_kwargs=cbar_kwargs, labels=region_labels)
+    return finalize_plot(plotter, export_path=export_path, display_type=display_type, ax=ax,
+                         cbar=cbar, cbar_info=cbar_info, cbar_kwargs=cbar_kwargs, labels=region_labels)
 
 
 ### PLOT FOR VOXEL-WISE DATA ###
 
-def plot_voxelwise(nii_path, threshold='95%', n_levels=20, ax=None, cbar_kwargs=None, 
+def plot_voxelwise(nii_path, threshold='95%', n_levels=20, ax=None, cbar=True, cbar_kwargs=None, 
                    views=None, layout=None, figsize=None, cmap='coolwarm', 
                    vminmax=[None, None], blur_sigma=0.0, smooth_i=0, smooth_f=0.0,
                    style='default', bmesh='midthickness', bmesh_alpha=0.15, 
@@ -1855,8 +1891,12 @@ def plot_voxelwise(nii_path, threshold='95%', n_levels=20, ax=None, cbar_kwargs=
         of the internal intensity gradient. Default is 20.
     ax : matplotlib.axes.Axes, optional
         Matplotlib axis to render into if display_type is 'matplotlib'.
+    cbar : bool or 'hidden', optional
+        Whether to draw the colorbar. False leaves it out. 'hidden' leaves its room empty, so the
+        brain has the same size and place as in a plot with a colorbar, e.g. to line up brains that
+        share one colorbar. Default is True.
     cbar_kwargs : dict, optional
-        Arguments passed to the colorbar.
+        Arguments passed to the colorbar (`matplotlib.pyplot.colorbar`).
     views : list of str, optional
         Views to display (e.g. 'left_lateral', 'superior'). Defaults to all views.
     layout : tuple (rows, cols), optional
@@ -2040,9 +2080,9 @@ def plot_voxelwise(nii_path, threshold='95%', n_levels=20, ax=None, cbar_kwargs=
     # plotter setup
     sel_views = get_view_configs(views)
     ax, display_type, figsize = prepare_plotter(ax, display_type, sel_views, layout, figsize,
-                                                label_view_width(region_labels))
+                                                label_view_width(region_labels), cbar)
 
-    plotter, ncols, nrows = setup_plotter(sel_views, layout, figsize, display_type, needs_bottom_row=True)
+    plotter, ncols, nrows = setup_plotter(sel_views, layout, figsize, display_type, cbar=cbar)
     plotter.enable_depth_peeling(number_of_peels=20)
     plotter.enable_anti_aliasing('msaa')
     shading_params = get_shading_preset(style)
@@ -2128,16 +2168,13 @@ def plot_voxelwise(nii_path, threshold='95%', n_levels=20, ax=None, cbar_kwargs=
         plotter.hide_axes()
 
     # colorbar setup
-    cbar_title = "voxel values"
     cbar_info = []
     if scalar_bar_mapper:
-        if display_type != 'matplotlib':
-            add_colorbars(plotter, [scalar_bar_mapper], [cbar_title], nrows, figsize)
-        else:
-            cbar_info.append({'cmap': cmap, 'vminmax': [vmin, vmax], 'title': cbar_title})
+        cbar_info.append({'mapper': scalar_bar_mapper, 'cmap': cmap, 'vminmax': [vmin, vmax],
+                          'title': "voxel values"})
 
-    return finalize_plot(plotter, export_path, display_type, ax=ax, cbar_info=cbar_info, cbar_kwargs=cbar_kwargs,
-                         labels=region_labels)
+    return finalize_plot(plotter, export_path, display_type, ax=ax, cbar=cbar, cbar_info=cbar_info,
+                         cbar_kwargs=cbar_kwargs, labels=region_labels)
 
 
 def _voxel_clusters(data, data_to_contour, threshold, affine, min_size):

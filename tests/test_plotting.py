@@ -214,6 +214,27 @@ def test_matplotlib_ax_compatibility():
     assert ret_ax.get_title() == "Test Title"
     plt.close(fig)
 
+def test_cbar():
+    """Verify that a hidden colorbar keeps its room, also without data, and that False leaves it out."""
+    regions = yab.get_atlas_regions('aseg', 'subcortical')
+    data = dict(zip(regions, np.linspace(0, 1, len(regions))))
+    cases = [(data, True), (data, 'hidden'), (None, 'hidden'), (data, False)]
+    fig, axes = plt.subplots(4, 1)
+    for ax, (d, cbar) in zip(axes, cases):
+        yab.plot_subcortical(data=d, atlas='aseg', views=['left_lateral'], ax=ax, cbar=cbar)
+    fig.canvas.draw()
+    widths = [ax.get_position().width for ax in axes]
+    assert widths[0] == widths[1] == widths[2] < widths[3]
+    assert sum(bool(a.child_axes) for a in fig.axes) == 1
+    plt.close(fig)
+    # pyvista modes: (rows, colorbars), the bottom row holds the colorbar
+    for (d, cbar), expected in zip(cases, [(2, 1), (2, 0), (2, 0), (1, 0)]):
+        p = yab.plot_subcortical(data=d, atlas='aseg', views=['left_lateral'], display_type='object', cbar=cbar)
+        assert (p.shape[0], len(p.scalar_bars)) == expected
+        p.close()
+    with pytest.raises(ValueError, match='cbar'):
+        yab.plot_subcortical(atlas='aseg', cbar='hide')
+
 def test_export_path(tmp_path):
     """Verify that export_path correctly saves a file to disk."""
     out_file = tmp_path / "test_export.png"

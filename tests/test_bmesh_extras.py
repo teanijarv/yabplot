@@ -74,7 +74,7 @@ def test_cortical_render_draws_extras(fake_bmesh):
     def n_actors(extra_meshes):
         v, f = cortex['L'].points, cortex['L'].faces.reshape(-1, 4)[:, 1:]
         vals = np.where(np.arange(len(v)) % 2, 1.0, np.nan)
-        pl = _render_cortical_views(v, f, vals, v, f, vals, False, None, None, ['left_lateral'], None, None,
+        pl = _render_cortical_views(v, f, vals, v, f, vals, False, None, True, None, ['left_lateral'], None, None,
                                     'viridis', [None, None], 'white', 'default', 1.2, None, 'object', None,
                                     extra_meshes=extra_meshes)
         n = len(pl.renderers[0].actors)   # the view (the last renderer holds the colorbar)

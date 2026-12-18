@@ -107,11 +107,12 @@ def get_view_configs(view_names):
     if view_names is None: return all_views
     return {k: all_views[k] for k in view_names if k in all_views}
 
-def prepare_plotter(ax, display_type, sel_views, layout, figsize, view_width=3.5):
+def prepare_plotter(ax, display_type, sel_views, layout, figsize, view_width=3.5, cbar=True):
     """
     consolidates the logic for setting up the matplotlib figure/axis
     and determining the optimal pyvista window size.
     view_width: inches per view of an automatic matplotlib figure (wider leaves room for labels).
+    cbar: only checked here, before a figure is made.
     """
     import matplotlib.pyplot as plt
 
@@ -123,6 +124,8 @@ def prepare_plotter(ax, display_type, sel_views, layout, figsize, view_width=3.5
             f"{', '.join(repr(t) for t in valid_types)}. "
             f"for the older 'static' or 'none' behavior, use 'pyvista'."
         )
+    if cbar not in (True, False, 'hidden'):
+        raise ValueError(f"invalid cbar {cbar!r}. supported options are: True, False, 'hidden'.")
 
     # handle legacy pixel values (safety check)
     if figsize is not None:
@@ -178,10 +181,14 @@ def prepare_plotter(ax, display_type, sel_views, layout, figsize, view_width=3.5
 
     return ax, display_type, figsize
 
-def setup_plotter(sel_views, layout, figsize, display_type, needs_bottom_row=True):
+def setup_plotter(sel_views, layout, figsize, display_type, needs_bottom_row=True, cbar=True):
     """
-    initializes the pyvista plotter with the correct shape and window size.
+    initializes the pyvista plotter with the correct shape and window size. the bottom row for the
+    colorbars is left out with cbar=False, and kept empty with cbar='hidden'.
     """
+    if cbar == 'hidden': needs_bottom_row = True
+    elif not cbar: needs_bottom_row = False
+
     n = len(sel_views)
     if layout is None:
         if n <= 1: base_layout = (1, 1)
@@ -319,24 +326,15 @@ def set_camera(plotter, view_cfg, zoom=1.0, distance=200):
     plotter.reset_camera()
     plotter.camera.zoom(zoom)
 
-def add_colorbars(plotter, mappers, titles, nrows, figsize):
+def add_colorbars(plotter, mappers, titles):
     """
     Adds unified, cleanly formatted colorbars to the bottom row of the plot.
     """
-    plotter.subplot(nrows - 1, 0)
-
-    if figsize is None:
-        figsize = plotter.window_size
-
-    valid_mappers = [m for m in mappers if m is not None]
-    valid_titles = [t for m, t in zip(mappers, titles) if m is not None]
-    num_bars = len(valid_mappers)
-
-    if num_bars == 0:
-        return
+    plotter.subplot(plotter.shape[0] - 1, 0)
+    num_bars = len(mappers)
 
     # calculate dynamic sizing based on window aspect ratio
-    width_px, height_px = figsize
+    width_px, height_px = plotter.window_size
     aspect_ratio = width_px / height_px
     cb_width = 0.35 if aspect_ratio > 1.5 else 0.60
     pos_x = (1.0 - cb_width) / 2.0
@@ -350,7 +348,7 @@ def add_colorbars(plotter, mappers, titles, nrows, figsize):
     else:
         positions_y = np.linspace(0.35, 0.05, num_bars)
 
-    for i, (mapper, title) in enumerate(zip(valid_mappers, valid_titles)):
+    for i, (mapper, title) in enumerate(zip(mappers, titles)):
         plotter.add_scalar_bar(
             mapper=mapper, title=title, vertical=False,
             position_x=pos_x, position_y=positions_y[i],
@@ -358,14 +356,25 @@ def add_colorbars(plotter, mappers, titles, nrows, figsize):
             title_font_size=7, label_font_size=7, n_labels=3, fmt="%g"
         )
 
-def finalize_plot(plotter, export_path, display_type, ax=None, cbar_info=None, cbar_kwargs=None,
-                  labels=None):
+def finalize_plot(plotter, export_path, display_type, ax=None, cbar=True, cbar_info=None,
+                  cbar_kwargs=None, labels=None):
     """
     finalizes the plot by rendering, saving, and returning the requested object.
+    cbar: True, False or 'hidden'. a hidden colorbar is not drawn but keeps its room, so the brain
+    has the same size and place as in a plot with a colorbar.
+    cbar_info: one dict per colorbar, with its mapper, cmap, vminmax and optional title.
     labels: the region labels from labels.start_labels, written on the figure (matplotlib) or shown
     on a click (interactive and object).
     """
     from .labels import find_label_anchors, draw_labels, enable_click_names
+
+    cbar_info = cbar_info if cbar else []
+    if cbar == 'hidden':
+        # the room of the colorbars, or of one if the plot has none
+        cbar_info = cbar_info or [{}]
+    elif cbar_info and display_type != 'matplotlib':
+        add_colorbars(plotter, [c['mapper'] for c in cbar_info],
+                      [c.get('title', '') for c in cbar_info])
 
     if labels and display_type in ('interactive', 'object'):
         enable_click_names(plotter, labels)
@@ -404,6 +413,12 @@ def finalize_plot(plotter, export_path, display_type, ax=None, cbar_info=None, c
             divider = make_axes_locatable(ax)
 
             for i, info in enumerate(cbar_info):
+                cax_pad = 0.3 if i == 0 else 0.8
+                cax_container = divider.append_axes("right", size="1%", pad=cax_pad)
+                cax_container.axis('off')
+                if cbar == 'hidden':
+                    continue
+
                 cmap_name = info.get('cmap', 'coolwarm')
                 vminmax = info.get('vminmax', [0, 1])
                 title = info.get('title', '')
@@ -424,20 +439,17 @@ def finalize_plot(plotter, export_path, display_type, ax=None, cbar_info=None, c
                 sm = cm.ScalarMappable(cmap=cmap_obj, norm=norm)
                 sm.set_array([])
 
-                cax_pad = 0.3 if i == 0 else 0.8
-                cax_container = divider.append_axes("right", size="1%", pad=cax_pad)
-                cax_container.axis('off')
                 cb_height = 0.4
                 cb_bottom = (1.0 - cb_height) / 2.0
                 cax = cax_container.inset_axes([0, cb_bottom, 1.0, cb_height])
 
                 cbar_opts = {}
                 cbar_opts.update(cbar_kwargs or {})
-                cbar = plt.colorbar(sm, cax=cax, **cbar_opts)
+                colorbar = plt.colorbar(sm, cax=cax, **cbar_opts)
 
                 if title:
-                    cbar.set_label(title, fontsize=7)
-                cbar.ax.tick_params(labelsize=7)
+                    colorbar.set_label(title, fontsize=7)
+                colorbar.ax.tick_params(labelsize=7)
 
         # labels go on last, once the colorbars have taken their room from the axes
         if label_views is not None and ret_fig is not None:
