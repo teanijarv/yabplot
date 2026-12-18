@@ -3965,7 +3965,7 @@ wheels = [
 
 [[package]]
 name = "yabplot"
-version = "0.6.0"
+version = "0.7.0"
 source = { editable = "." }
 dependencies = [
     { name = "cmocean" },
@@ -3973,10 +3973,14 @@ dependencies = [
     { name = "matplotlib" },
     { name = "nest-asyncio" },
     { name = "nibabel" },
+    { name = "numpy", version = "2.2.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
+    { name = "numpy", version = "2.3.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
     { name = "pandas" },
     { name = "pooch" },
     { name = "pyvista", extra = ["jupyter"] },
     { name = "scikit-image" },
+    { name = "scipy", version = "1.15.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
+    { name = "scipy", version = "1.16.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
     { name = "trame" },
     { name = "trame-vtk" },
     { name = "trame-vuetify" },
@@ -4007,10 +4011,12 @@ requires-dist = [
     { name = "mkdocstrings", extras = ["python"], marker = "extra == 'docs'" },
     { name = "nest-asyncio", specifier = ">=1.6.0" },
     { name = "nibabel", specifier = ">=5.3.2" },
+    { name = "numpy", specifier = ">=1.24" },
     { name = "pandas", specifier = ">=2.3.3" },
     { name = "pooch", specifier = ">=1.8.2" },
     { name = "pyvista", extras = ["jupyter"], specifier = ">=0.46.4" },
     { name = "scikit-image", specifier = ">=0.25.2" },
+    { name = "scipy", specifier = ">=1.11.4" },
     { name = "trame", specifier = ">=3.12.0" },
     { name = "trame-vtk", specifier = ">=2.10.0" },
     { name = "trame-vuetify", specifier = ">=3.1.0" },

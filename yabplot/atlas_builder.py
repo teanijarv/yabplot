@@ -9,6 +9,7 @@ from scipy import ndimage
 from .utils import restore_volume
 from .wrappers import run_wb_import, run_wb_projection
 from .data import get_surface_paths
+from .mesh import _orient_outward
 from .plotting import plot_cortical, plot_subcortical
 
 ### CORTICAL
@@ -94,8 +95,8 @@ def build_cortical_atlas(nii_path, wb_txt_path, out_dir, include_list=None, excl
                 continue
             
         clean_name = name.replace(' ', '_').replace('/', '-')
-        np.random.seed(rid)
-        r, g, b = np.random.randint(50, 255, 3) 
+        # its own generator, so the user's np.random is left alone (same colors as np.random.seed)
+        r, g, b = np.random.RandomState(rid).randint(50, 255, 3)
         
         # store the string in the dictionary instead of writing to a file yet
         lut_dict[rid] = f"{rid}  {clean_name}  {r}  {g}  {b}  0"
@@ -244,6 +245,15 @@ def qc_custom_cortical_atlas(atlas_dir, atlasname='atlas'):
 
 ### SUBCORTICAL
 
+def _local_thickness(inside):
+    """half-thickness (voxels) at each point: radius of the largest ball inside the region that holds it."""
+    depth = ndimage.distance_transform_edt(inside)
+    thickness = np.zeros(inside.shape)
+    for r in range(1, int(depth.max()) + 1):
+        thickness[(ndimage.distance_transform_edt(depth < r) <= r) & inside] = r
+    return thickness
+
+
 def _region_mesh(mask, affine, blur=1.0, smooth_i=30, smooth_f=0.5):
     """
     surface mesh of one region of a label volume, with the region's volume.
@@ -253,6 +263,8 @@ def _region_mesh(mask, affine, blur=1.0, smooth_i=30, smooth_f=0.5):
     joins voxels that touch only at an edge or a corner, which marching cubes on
     the plain mask would split into separate dots. laplacian smoothing then
     removes the facets left by marching cubes, and the volume is restored.
+
+    a blur over 1 is used only where the region is thick, so thin tails keep their length.
     """
     pad = 2 + int(np.ceil(4 * blur))
     idx = np.argwhere(mask)
@@ -261,25 +273,57 @@ def _region_mesh(mask, affine, blur=1.0, smooth_i=30, smooth_f=0.5):
     field = np.pad(sub.astype(float), pad)
     volume = mask.sum() * abs(np.linalg.det(affine[:3, :3]))
 
-    def surface(level):
+    def surface(field, level):
         # 'lorensen' gives closed meshes, the default 'lewiner' can leave pinholes
         verts, faces, _, _ = measure.marching_cubes(field, level=level, method='lorensen')
         verts_mni = nib.affines.apply_affine(affine, verts + start - pad)
         return pv.PolyData(verts_mni, np.column_stack((np.full(len(faces), 3), faces)).flatten())
 
-    if blur > 0:
-        field = ndimage.gaussian_filter(field, blur)
-        # find the level whose surface has the region's volume (lower level, larger surface)
+    def volume_level(field):
+        # the level whose surface has the region's volume (lower level, larger surface)
         low, high = 1e-3, field.max() * 0.999
         for _ in range(12):
             level = (low + high) / 2
-            if abs(surface(level).volume) > volume:
+            if abs(surface(field, level).volume) > volume:
                 low = level
             else:
                 high = level
-        mesh = surface((low + high) / 2)
+        return (low + high) / 2
+
+    if blur > 1:
+        inside = field > 0
+        thickness = _local_thickness(inside)
+        # wide blur where the half-thickness is over 1.5 voxels, fully from 3
+        spread = ndimage.gaussian_filter(ndimage.grey_dilation(thickness, size=5), 1.0)
+        weight = np.clip((ndimage.gaussian_filter(spread, 1.5) - 1.5) / 1.5, 0, 1)
+        # scale both so their surfaces sit at 1, then mix
+        fine, wide = ndimage.gaussian_filter(field, 1.0), ndimage.gaussian_filter(field, blur)
+        fine, wide = fine / volume_level(fine), wide / volume_level(wide)
+        field = (1 - weight) * fine + weight * wide
+        # tails (thin parts reaching away from the thick body) keep at least their blur-1 surface
+        thick = thickness >= 3
+        if thick.any():
+            away = ndimage.distance_transform_edt(~thick)
+            pieces = ndimage.label(inside & ~thick & (away > 1.5), np.ones((3, 3, 3)))[0]
+            tails = np.isin(pieces, np.unique(pieces[away > 2 * blur])) & (pieces > 0)
+            if tails.any():
+                reach = ndimage.binary_dilation(tails, iterations=int(np.ceil(2 * blur)))
+                keep = ndimage.gaussian_filter(reach.astype(float), 1.0)
+                field = field + keep * np.maximum(fine - field, 0)
+        mesh = surface(field, volume_level(field))
+        # drop specks the mix can leave (extra pieces under 1% of the region)
+        n_parts = ndimage.label(sub, np.ones((3, 3, 3)))[1]
+        bodies = list(mesh.split_bodies().as_polydata_blocks())
+        if len(bodies) > n_parts:
+            bodies.sort(key=lambda b: -abs(b.volume))
+            total = sum(abs(b.volume) for b in bodies)
+            mesh = pv.merge([b for i, b in enumerate(bodies)
+                             if i < n_parts or abs(b.volume) >= 0.01 * total]).clean()
+    elif blur > 0:
+        field = ndimage.gaussian_filter(field, blur)
+        mesh = surface(field, volume_level(field))
     else:
-        mesh = surface(0.5)
+        mesh = surface(field, 0.5)
 
     # very thin regions collapse when smoothed: smooth them less
     n_iter = smooth_i
@@ -292,8 +336,167 @@ def _region_mesh(mask, affine, blur=1.0, smooth_i=30, smooth_f=0.5):
     return restore_volume(mesh, volume)
 
 
+
+def _taubin(points, neighbours, move, n_iter, lam=0.5, mu=-0.53):
+    """taubin smoothing (no shrinking) of the points `move`, over the neighbour matrix."""
+    degree = np.asarray(neighbours.sum(1)).ravel()
+    degree[degree == 0] = 1
+    weights = sp.diags(1 / degree) @ neighbours
+    move = move[:, None]
+    for _ in range(n_iter):
+        for factor in (lam, mu):
+            points = points + factor * move * (weights @ points - points)
+    return points
+
+
+def _smooth_network(points, faces, labels, n_iter):
+    """smooths a mesh of shared walls: first the border curves along themselves, then the rest with the curves fixed."""
+    n = len(points)
+    pair_id = np.unique(np.sort(labels, axis=1), axis=0, return_inverse=True)[1].ravel()
+    edges = np.sort(np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]]), axis=1)
+    face_id = np.tile(np.arange(len(faces)), 3)
+    key = edges[:, 0].astype(np.int64) * n + edges[:, 1]
+    order = np.argsort(key, kind='stable')
+    key, edges, face_id = key[order], edges[order], face_id[order]
+    starts = np.r_[0, np.flatnonzero(key[1:] != key[:-1]) + 1]
+    unique_edges = edges[starts]
+
+    def adjacency(e):
+        return sp.coo_matrix((np.ones(2 * len(e)), (np.r_[e[:, 0], e[:, 1]], np.r_[e[:, 1], e[:, 0]])),
+                             shape=(n, n)).tocsr()
+
+    # an edge is on a curve if its faces do not all separate the same two labels
+    on_curve = (np.minimum.reduceat(pair_id[face_id], starts) !=
+                np.maximum.reduceat(pair_id[face_id], starts))
+    curves = adjacency(unique_edges[on_curve])
+    curve_degree = np.asarray(curves.sum(1)).ravel()
+    points = _taubin(points, curves, curve_degree == 2, n_iter)
+    surface = adjacency(unique_edges)
+    surface.data[:] = 1
+    return _taubin(points, surface, curve_degree == 0, n_iter)
+
+
+def _group_meshes(data, affine, ids, step=0.5, sigma=1.5, smooth_i=100, blur=1.0, outline_smooth=(30, 0.5)):
+    """
+    {id: mesh} for the parts of one structure, meshed together so neighbours share their walls.
+
+    the outline is meshed like a single region, its inside is split between the regions on a
+    fine grid (`step` mm, blurred distance maps) and meshed with vtk's surface nets.
+    """
+    from vtkmodules.util.numpy_support import numpy_to_vtk
+    from vtkmodules.vtkCommonCore import VTK_INT
+    from vtkmodules.vtkCommonDataModel import vtkImageData
+    try:
+        from vtkmodules.vtkFiltersCore import vtkSurfaceNets3D
+    except ImportError:
+        raise ImportError("meshing regions in groups needs vtk 9.3 or newer.")
+
+    ids = list(ids)
+    union = np.isin(data, ids)
+    shape = _orient_outward(_region_mesh(union.astype(np.uint8), affine, blur, *outline_smooth))
+
+    # fine grid with the signed distance to the outline (mm, + inside)
+    lo, hi = np.array(shape.bounds[::2]) - 2, np.array(shape.bounds[1::2]) + 2
+    dims = np.ceil((hi - lo) / step).astype(int) + 1
+    grid = pv.ImageData(dimensions=dims, spacing=(step,) * 3, origin=lo)
+    inside = -np.asarray(grid.compute_implicit_distance(shape)['implicit_distance'])
+    # move the outline so the inside keeps the voxel volume (+2.5% for what the cut loses)
+    target = 1.025 * union.sum() * abs(np.linalg.det(affine[:3, :3]))
+    low, high = -2.0, 2.0
+    for _ in range(20):
+        mid = (low + high) / 2
+        if ((inside + mid) > 0).sum() * step ** 3 > target:
+            high = mid
+        else:
+            low = mid
+    offset = (low + high) / 2
+    inside = inside + offset
+
+    # each region's blurred signed distance (voxels, + inside) at the grid points
+    nz = np.argwhere(union)
+    a, b = np.maximum(nz.min(0) - 6, 0), np.minimum(nz.max(0) + 7, data.shape)
+    sub = data[a[0]:b[0], a[1]:b[1], a[2]:b[2]]
+    voxels = nib.affines.apply_affine(np.linalg.inv(affine), np.asarray(grid.points)).T - a[:, None]
+    territory = []
+    for k in ids:
+        mask = sub == k
+        dist = ndimage.distance_transform_edt(mask) - ndimage.distance_transform_edt(~mask)
+        territory.append(ndimage.map_coordinates(ndimage.gaussian_filter(dist.astype(np.float32), sigma),
+                                                 voxels, order=1, mode='nearest'))
+    territory = np.stack(territory)
+
+    # shift the maps so each region gets its own volume and large ones don't take over small ones
+    if len(ids) > 1:
+        counts = np.array([(sub == k).sum() for k in ids], float)
+        target = counts / counts.sum() * (inside > 0).sum()
+        values = territory[:, inside > 0]
+        bias = np.zeros(len(ids))
+        for _ in range(60):
+            won = np.bincount((values + bias[:, None]).argmax(0), minlength=len(ids))
+            bias += 0.3 * (np.log(target) - np.log(np.maximum(won, 0.5)))
+        territory += bias[:, None]
+
+    # one label grid, meshed at once
+    labels = np.where(inside > 0, np.asarray(ids)[territory.argmax(0)], 0).astype(np.int32)
+    image = vtkImageData()
+    image.SetDimensions(*[int(x) for x in dims])
+    image.SetSpacing(step, step, step)
+    image.SetOrigin(*lo)
+    image.GetPointData().SetScalars(numpy_to_vtk(labels, deep=True, array_type=VTK_INT))
+    nets = vtkSurfaceNets3D()
+    nets.SetInputData(image)
+    nets.SetNumberOfLabels(len(ids))
+    for i, k in enumerate(ids):
+        nets.SetLabel(i, int(k))
+    nets.SetBackgroundLabel(0)
+    nets.SetOutputMeshTypeToTriangles()
+    nets.SmoothingOn()
+    nets.SetNumberOfIterations(40)
+    nets.SetRelaxationFactor(0.5)
+    if hasattr(nets, 'SetConstraintScale'):
+        nets.SetConstraintScale(0.5)
+    nets.Update()
+    net = pv.wrap(nets.GetOutput())
+    pairs = np.asarray(net.cell_data['BoundaryLabels'])
+    if smooth_i:
+        net = pv.PolyData(_smooth_network(np.asarray(net.points), net.faces.reshape(-1, 4)[:, 1:],
+                                          pairs, smooth_i), faces=net.faces)
+
+    # outer surface back on the outline, only short moves (a far one is across a crevice)
+    outer = np.unique(net.faces.reshape(-1, 4)[(pairs == 0).any(1)][:, 1:])
+    points = np.asarray(net.points).copy()
+    cells, closest = shape.find_closest_cell(points[outer], return_closest_point=True)
+    target = closest + offset * np.asarray(shape.cell_data['Normals'])[cells]
+    near = np.linalg.norm(target - points[outer], axis=1) < 1.2 * step
+    points[outer[near]] = target[near]
+    net = pv.PolyData(points, faces=net.faces)
+
+    # a region's mesh: the faces that have it on one side
+    meshes = {}
+    net_faces = net.faces.reshape(-1, 4)
+    for k in ids:
+        # copy the points, a view into a freed mesh can segfault
+        part = pv.PolyData(np.array(net.points), faces=net_faces[(pairs == k).any(1)].ravel())
+        # twice, the first pass can leave collapsed faces
+        for _ in range(2):
+            part = pv.PolyData(np.array(part.points), faces=part.faces).clean()
+        if part.n_cells:
+            meshes[k] = _orient_outward(part)
+    return meshes
+
+
+def _save_compact(mesh, path):
+    """saves a region mesh at about half the size: float32 points, 32-bit faces, point normals only."""
+    mesh = mesh.copy()
+    mesh.cell_data.clear()
+    mesh.points = np.asarray(mesh.points, dtype=np.float32)
+    if hasattr(mesh.GetPolys(), 'ConvertTo32BitStorage'):
+        mesh.GetPolys().ConvertTo32BitStorage()
+    mesh.save(path)
+
+
 def build_subcortical_atlas(nii_path, labels_dict, out_dir, include_list=None, exclude_list=None,
-                            smooth_i=30, smooth_f=0.5, blur=1.0):
+                            smooth_i=30, smooth_f=0.5, blur=1.0, groups=None):
     """
     extracts 3D subcortical meshes from a volumetric nifti atlas.
 
@@ -322,12 +525,21 @@ def build_subcortical_atlas(nii_path, labels_dict, out_dir, include_list=None, e
         relaxation factor for laplacian mesh smoothing (0.0 to 1.0). default is 0.5.
     blur : float, optional
         width (sigma, in voxels) of the gaussian blur applied to each region's mask
-        before meshing. default is 1.0; 0 meshes the voxels as they are.
+        before meshing. default is 1.0; 0 meshes the voxels as they are. a wider blur
+        smooths irregular labels but is used only where a region is thick, so thin tails
+        keep their length.
+    groups : dict or list of lists, optional
+        lists of region names that are parts of one structure (e.g. the thalamic nuclei),
+        optionally keyed by a group name. they are meshed together, so neighbours share their
+        walls without gaps or overlaps, and plots draw one outline around the structure.
+        a region's mesh is open where three regions meet. needs vtk 9.3 or newer.
+        default is None (each region on its own).
 
     raises
     ------
     ValueError
-        if both include_list and exclude_list are provided.
+        if both include_list and exclude_list are provided, or a region is in more than one
+        group or not in the atlas.
     """
     if include_list and exclude_list:
         raise ValueError("please provide either 'include_list' or 'exclude_list', not both.")
@@ -353,6 +565,30 @@ def build_subcortical_atlas(nii_path, labels_dict, out_dir, include_list=None, e
     data = img.get_fdata().round()
     affine = img.affine
 
+    # regions meshed together: {region id: mesh}
+    grouped, in_group = {}, set()
+    if groups:
+        group_lists = list(groups.values()) if isinstance(groups, dict) else list(groups)
+        ids_by_name = {name: rid for rid, name in targets.items()}
+        seen = set()
+        for members in group_lists:
+            unknown = [n for n in members if n not in ids_by_name]
+            if unknown:
+                raise ValueError(f"groups: regions not in the atlas (or filtered out): {unknown}")
+            repeated = {n for n in members if list(members).count(n) > 1}
+            if repeated:
+                raise ValueError(f"groups: regions listed twice in one group: {sorted(repeated)}")
+            twice = seen.intersection(members)
+            if twice:
+                raise ValueError(f"groups: regions in more than one group: {sorted(twice)}")
+            seen.update(members)
+            ids = [ids_by_name[n] for n in members if np.any(data == ids_by_name[n])]
+            if len(ids) < 2:
+                continue  # a group of one is meshed like the others
+            print(f"extracting together: {', '.join(targets[i] for i in ids)}...")
+            grouped.update(_group_meshes(data, affine, ids, blur=blur, outline_smooth=(smooth_i, smooth_f)))
+            in_group.update(ids)
+
     # loop through targets, extract meshes, and save
     for rid, name in targets.items():
         # create a binary mask for just this region
@@ -363,10 +599,15 @@ def build_subcortical_atlas(nii_path, labels_dict, out_dir, include_list=None, e
             print(f"[WARNING] {name} is empty in the volume!")
             continue
 
-        print(f"extracting: {name} (id {rid})...")
-
-        mesh = _region_mesh(mask, affine, blur, smooth_i, smooth_f)
-        mesh.compute_normals(inplace=True)
+        if rid in grouped:
+            mesh = grouped[rid]
+        elif rid in in_group:
+            print(f"[WARNING] {name} got no space of its own in its group. dropping from atlas.")
+            continue
+        else:
+            print(f"extracting: {name} (id {rid})...")
+            mesh = _region_mesh(mask, affine, blur, smooth_i, smooth_f)
+            mesh.compute_normals(inplace=True)
 
         # we remove super small structures which would not be visible
         if mesh.n_points < 4 or abs(mesh.volume) < 0.01:
@@ -375,7 +616,7 @@ def build_subcortical_atlas(nii_path, labels_dict, out_dir, include_list=None, e
         
         # save as a vtk file
         out_file = os.path.join(out_dir, f"{name}.vtk")
-        mesh.save(out_file)
+        _save_compact(mesh, out_file)
     
     # file for ordering the labels
     lut_path = os.path.join(out_dir, "atlas_LUT.txt")

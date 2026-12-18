@@ -3,10 +3,10 @@ import numpy as np
 import pyvista as pv
 import warnings
 
-from .mesh import make_outline_mesh, scatter_dots, find_visible_points
+from .mesh import make_outline_mesh, find_region_contacts, make_structure_outline
 
 # 2D-looking styles, these have an outline by default
-OUTLINED_STYLES = ('flat', 'toon', 'sketch')
+OUTLINED_STYLES = ('flat', 'toon')
 
 # shading that is not possible with the lighting parameters, done for each pixel on the graphics card.
 # normalVCVSOutput is the direction of the surface as seen from the camera (z = towards the camera)
@@ -36,11 +36,9 @@ def get_shading_preset(style_name):
     - 'default': Balanced, no shine.
     - 'matte':   (Soft) High ambient, low contrast. Good for reading atlas colors.
     - 'sculpted':(Hard) Stronger shadows, higher contrast. Good for showing anatomy.
-    - 'glossy':  (Shiny) Wet/Plastic look with specular highlights.
     - 'soft':    Darker towards the edges and folds, without a light direction (see SHADERS).
     - 'flat':    No lighting, only the colors.
     - 'toon':    Stepped shadows, like in a cartoon (see SHADERS).
-    - 'sketch':  Same as 'flat', the plots add the drawing on top of it.
     """
     # ambient + 0.9 * diffuse is about 1, so that the brightest parts show the true color
     presets = {
@@ -67,23 +65,8 @@ def get_shading_preset(style_name):
             'diffuse': 0.6,
             'specular_power': 10
         },
-        # strong shine, sharp highlights
-        'glossy': {
-            'lighting': True,
-            'specular': 0.3,
-            'ambient': 0.46,
-            'diffuse': 0.6,
-            'specular_power': 30
-        },
         # flat 2D
         'flat': {
-            'lighting': False,
-            'ambient': 1.0,
-            'diffuse': 0.0,
-            'specular': 0.0
-        },
-        # flat 2D under the drawn lines and dots
-        'sketch': {
             'lighting': False,
             'ambient': 1.0,
             'diffuse': 0.0,
@@ -122,12 +105,28 @@ def get_view_configs(view_names):
         'posterior':     {'pos': (0, -1, 0), 'up': (0, 0, 1), 'side': 'both'}
     }
     if view_names is None: return all_views
-    return {k: all_views[k] for k in view_names if k in all_views}
+    # your own cameras: {name: {'pos': (x, y, z), 'up': (x, y, z), 'side': 'L' | 'R' | 'both'}}
+    if isinstance(view_names, dict):
+        for name, cfg in view_names.items():
+            if not isinstance(cfg, dict) or not {'pos', 'up'} <= set(cfg) or \
+                    cfg.get('side', 'both') not in ('L', 'R', 'both'):
+                raise ValueError(f"view {name!r} must be a dict with 'pos', 'up' and optionally "
+                                 f"'side' ('L', 'R' or 'both'), e.g. "
+                                 f"{{'pos': (-1, 1, 0.5), 'up': (0, 0, 1), 'side': 'both'}}.")
+        return {name: {'side': 'both', **cfg} for name, cfg in view_names.items()}
+    if isinstance(view_names, str): view_names = [view_names]
+    unknown = [k for k in view_names if k not in all_views]
+    if unknown or not view_names:
+        raise ValueError(f"unknown views {unknown}. Options: {list(all_views)}, "
+                         f"or a dict of your own cameras.")
+    return {k: all_views[k] for k in view_names}
 
-def prepare_plotter(ax, display_type, sel_views, layout, figsize):
+def prepare_plotter(ax, display_type, sel_views, layout, figsize, view_width=3.5, cbar=True):
     """
     consolidates the logic for setting up the matplotlib figure/axis
     and determining the optimal pyvista window size.
+    view_width: inches per view of an automatic matplotlib figure (wider leaves room for labels).
+    cbar: only checked here, before a figure is made.
     """
     import matplotlib.pyplot as plt
 
@@ -139,6 +138,8 @@ def prepare_plotter(ax, display_type, sel_views, layout, figsize):
             f"{', '.join(repr(t) for t in valid_types)}. "
             f"for the older 'static' or 'none' behavior, use 'pyvista'."
         )
+    if cbar not in (True, False, 'hidden'):
+        raise ValueError(f"invalid cbar {cbar!r}. supported options are: True, False, 'hidden'.")
 
     # handle legacy pixel values (safety check)
     if figsize is not None:
@@ -180,7 +181,7 @@ def prepare_plotter(ax, display_type, sel_views, layout, figsize):
                 elif n_v <= 6: nr, nc = 2, 3
                 else: nr, nc = int(np.ceil(n_v/4)), 4
             # base unit: 3.5x3 inches per subplot
-            fig_w, fig_h = nc * 3.5, nr * 3.0
+            fig_w, fig_h = nc * view_width, nr * 3.0
             figsize_px = (int(fig_w * 200), int(fig_h * 200))
 
         # use 150 dpi for manageable notebook display size
@@ -194,10 +195,14 @@ def prepare_plotter(ax, display_type, sel_views, layout, figsize):
 
     return ax, display_type, figsize
 
-def setup_plotter(sel_views, layout, figsize, display_type, needs_bottom_row=True):
+def setup_plotter(sel_views, layout, figsize, display_type, needs_bottom_row=True, cbar=True):
     """
-    initializes the pyvista plotter with the correct shape and window size.
+    initializes the pyvista plotter with the correct shape and window size. the bottom row for the
+    colorbars is left out with cbar=False, and kept empty with cbar='hidden'.
     """
+    if cbar == 'hidden': needs_bottom_row = True
+    elif not cbar: needs_bottom_row = False
+
     n = len(sel_views)
     if layout is None:
         if n <= 1: base_layout = (1, 1)
@@ -231,6 +236,11 @@ def setup_plotter(sel_views, layout, figsize, display_type, needs_bottom_row=Tru
                          off_screen=(display_type != 'interactive'),
                          window_size=actual_size, border=False)
     plotter.set_background('white')
+    # pyvista's 8x multisampling doubles the render time without a graphics card, and there drops
+    # the see-through brain behind depth-peeled meshes. the scale=5 screenshot of 'matplotlib' is
+    # smooth without it; the window-size pictures of 'pyvista' and 'object' get the cheap fxaa
+    if display_type == 'matplotlib': plotter.disable_anti_aliasing()
+    elif display_type != 'interactive': plotter.enable_anti_aliasing('fxaa')
     return plotter, ncols, nrows
 
 def add_shader(actor, name):
@@ -245,6 +255,28 @@ def add_shader(actor, name):
     actor.prop.ambient, actor.prop.diffuse, actor.prop.specular = 1.0, 0.0, 0.0
     actor.GetShaderProperty().AddFragmentShaderReplacement(
         '//VTK::Light::Impl', True, '//VTK::Light::Impl\n' + SHADERS[name], False)
+
+def add_mesh_once(plotter, actors, mesh, style=None, **kwargs):
+    """
+    Adds a mesh to the active view, with the shading of `style`. A mesh that is already in another
+    view gets the same actor again, so the graphics card keeps one copy of it and not one per view.
+    actors: a dict for the plot, that holds the actors by mesh (keep the meshes for the plot), or
+    None for an actor in each view.
+    """
+    actor = actors.get(id(mesh)) if actors is not None else None
+    if actor is None:
+        actor = plotter.add_mesh(mesh, **kwargs)
+        add_shader(actor, style)
+        if actors is not None:
+            actors[id(mesh)] = actor
+    else:
+        plotter.add_actor(actor, reset_camera=False)
+    return actor
+
+def shared_actors(display_type):
+    """the dict for add_mesh_once. in 'interactive' the browser may draw the scene (vtk.js), so each
+    view keeps its own actors there."""
+    return {} if display_type != 'interactive' else None
 
 def add_context_to_view(plotter, bmesh, view_side, alpha, color, bmesh_style='default', **kwargs):
     """
@@ -283,71 +315,52 @@ def get_outline_kwargs(outline, style, line_width=0.6):
         kwargs.update(outline)
     return kwargs
 
-def add_outline_to_view(plotter, mesh, line_width, depth_offset=0, culling='front', **kwargs):
+def add_outline_to_view(plotter, mesh, line_width, depth_offset=0, culling='front', border_width=None,
+                        shell=None, **kwargs):
     """
     Adds an outline around a closed mesh: a slightly larger copy that only shows its far side,
     so it looks right from any angle.
 
     With a depth_offset (about 200 per mm) the outline is drawn as if it was further away. This way
     tubes that run close to each other get one common outline instead of one each.
+    shell: the larger copy, if already made with make_outline_mesh (for a mesh in several views).
     """
-    actor = plotter.add_mesh(make_outline_mesh(mesh, line_width), culling=culling, reset_camera=False, **kwargs)
+    if shell is None:
+        shell = make_outline_mesh(mesh, line_width)
+    actor = plotter.add_mesh(shell, culling=culling, reset_camera=False, **kwargs)
     actor.mapper.SetResolveCoincidentTopologyToPolygonOffset()
     actor.mapper.SetRelativeCoincidentTopologyPolygonOffsetParameters(0, depth_offset)
     # same camera framing with and without an outline
     actor.UseBoundsOff()
     return actor
 
-def add_drawing_to_view(plotter, mesh, view_pos, line_width=0.7, color='black', opacity=1.0,
-                        dots=True, see_through=False):
+def add_region_outlines_to_view(plotter, meshes, line_width, border_width=None, depth_offset=-60,
+                                **kwargs):
     """
-    Draws a surface for the 'sketch' style: an outline where it turns out of sight and
-    small dots where it turns away from the camera. The drawing only fits the given view.
-    With a line_width of 0 only the dots are drawn.
-
-    With see_through, the hidden parts are left out here, as there is no solid surface
-    in the scene that would cover them. Returns the added actors.
+    Adds one outline around each structure and a line along the borders between its regions.
+    Widths are in mm for a view of the whole brain and scale with the view, so call it after
+    the camera is set. Returns the added actors.
     """
-    view_pos = np.array(view_pos, dtype=float)
-    kwargs = dict(color=color, opacity=opacity, lighting=False, reset_camera=False)
+    contacts = find_region_contacts(meshes)
+    scale = 2 * plotter.camera.parallel_scale / 200
     actors = []
 
-    # 1 = facing the camera, 0 = seen edge-on
-    mesh = mesh.triangulate()
-    mesh['Facing'] = mesh.point_normals @ view_pos
+    for k in range(len(contacts['surfaces'])):
+        shell = make_structure_outline(contacts, k, line_width * scale)
+        if shell.n_cells == 0:
+            continue
+        actor = plotter.add_mesh(shell, culling='front', reset_camera=False, **kwargs)
+        actor.UseBoundsOff()
+        actors.append(actor)
 
-    if line_width > 0:
-        outline = mesh.contour([0], scalars='Facing')
-        if see_through and outline.n_points > 0:
-            # keep only the lines whose points are all visible
-            outline['Visible'] = find_visible_points(mesh, outline.points, view_pos).astype(float)
-            outline = outline.remove_cells(outline.point_data_to_cell_data()['Visible'] < 1)
-        if outline.n_lines > 0:
-            tube = outline.strip().tube(radius=line_width / 2, n_sides=8)
-            actors.append(plotter.add_mesh(tube, **kwargs))
-
-    if dots:
-        points = scatter_dots(mesh, (1 - np.abs(mesh['Facing'])) ** 3)
-        if see_through and len(points) > 0:
-            points = points[find_visible_points(mesh, points, view_pos)]
-        if len(points) > 0:
-            # slightly in front of the surface so that they are not hidden by it
-            disc = pv.Polygon(radius=0.08, normal=view_pos, n_sides=6)
-            discs = pv.PolyData(points + 0.3 * view_pos).glyph(geom=disc, scale=False, orient=False)
-            actors.append(plotter.add_mesh(discs, **kwargs))
-
-    return actors
-
-def add_context_drawing_to_view(plotter, bmesh, view_cfg):
-    """
-    Draws the context mesh for the 'sketch' style, on top of the transparent one.
-    """
-    actors = []
-    if not bmesh: return actors
-    for h, mesh in bmesh.items():
-        if (view_cfg['side'] == 'L' and h == 'R') or (view_cfg['side'] == 'R' and h == 'L'): continue
-        actors += add_drawing_to_view(plotter, mesh, view_cfg['pos'], line_width=0.5,
-                                      color='#555555', opacity=0.5, see_through=True)
+    if contacts['lines'] is not None:
+        width = (0.6 * line_width if border_width is None else border_width) * scale
+        tubes = contacts['lines'].strip().tube(radius=width / 2, n_sides=6)
+        actor = plotter.add_mesh(tubes, reset_camera=False, **kwargs)
+        actor.mapper.SetResolveCoincidentTopologyToPolygonOffset()
+        actor.mapper.SetRelativeCoincidentTopologyPolygonOffsetParameters(0, depth_offset)
+        actor.UseBoundsOff()
+        actors.append(actor)
     return actors
 
 def set_camera(plotter, view_cfg, zoom=1.0, distance=200):
@@ -358,24 +371,15 @@ def set_camera(plotter, view_cfg, zoom=1.0, distance=200):
     plotter.reset_camera()
     plotter.camera.zoom(zoom)
 
-def add_colorbars(plotter, mappers, titles, nrows, figsize):
+def add_colorbars(plotter, mappers, titles):
     """
     Adds unified, cleanly formatted colorbars to the bottom row of the plot.
     """
-    plotter.subplot(nrows - 1, 0)
-
-    if figsize is None:
-        figsize = plotter.window_size
-
-    valid_mappers = [m for m in mappers if m is not None]
-    valid_titles = [t for m, t in zip(mappers, titles) if m is not None]
-    num_bars = len(valid_mappers)
-
-    if num_bars == 0:
-        return
+    plotter.subplot(plotter.shape[0] - 1, 0)
+    num_bars = len(mappers)
 
     # calculate dynamic sizing based on window aspect ratio
-    width_px, height_px = figsize
+    width_px, height_px = plotter.window_size
     aspect_ratio = width_px / height_px
     cb_width = 0.35 if aspect_ratio > 1.5 else 0.60
     pos_x = (1.0 - cb_width) / 2.0
@@ -389,7 +393,7 @@ def add_colorbars(plotter, mappers, titles, nrows, figsize):
     else:
         positions_y = np.linspace(0.35, 0.05, num_bars)
 
-    for i, (mapper, title) in enumerate(zip(valid_mappers, valid_titles)):
+    for i, (mapper, title) in enumerate(zip(mappers, titles)):
         plotter.add_scalar_bar(
             mapper=mapper, title=title, vertical=False,
             position_x=pos_x, position_y=positions_y[i],
@@ -397,10 +401,73 @@ def add_colorbars(plotter, mappers, titles, nrows, figsize):
             title_font_size=7, label_font_size=7, n_labels=3, fmt="%g"
         )
 
-def finalize_plot(plotter, export_path, display_type, ax=None, cbar_info=None, cbar_kwargs=None):
+def take_screenshot(plotter, size, max_size=16384):
+    """
+    a screenshot of the plotter at `size` (width, height in pixels, any size), drawn once in a
+    window of that size. faster than vtk's tiles (its scale), above all without a graphics card,
+    where every tile draws all meshes again. past max_size pixels, or when the graphics card could
+    not draw that size, it is drawn in tiles at the next whole scale (so it comes out bigger).
+    """
+    w, h = plotter.window_size
+    if max(size) <= max_size:
+        # pyvista's window_size would also draw the scene
+        plotter.render_window.SetSize(*size)
+        plotter.render()
+        img = plotter.screenshot(transparent_background=True, return_img=True)
+        plotter.render_window.SetSize(w, h)
+        # the background is white, a picture that failed is black
+        if img[..., :3].any():
+            return img
+    plotter.render()
+    scale = int(np.ceil(max(size[0] / w, size[1] / h)))
+    return plotter.screenshot(transparent_background=True, return_img=True, scale=scale)
+
+def draws_lines(plotter):
+    """whether the plotter draws lines (tracts), whose width is in pixels and not in mm."""
+    for renderer in plotter.renderers:
+        for actor in renderer.actors.values():
+            mesh = getattr(getattr(actor, 'mapper', None), 'dataset', None)
+            if isinstance(mesh, pv.PolyData) and mesh.n_lines > 0:
+                return True
+    return False
+
+def shrink_screenshot(img, k):
+    """averages k x k pixel blocks of a screenshot, each channel on its own as matplotlib's imshow
+    does, so the figure looks as if imshow had shrunk it. imshow mixes the color under transparent
+    pixels (the white background) into the edges, so it has to stay white."""
+    if k <= 1: return img
+    h, w = img.shape[0] // k * k, img.shape[1] // k * k
+    total = np.zeros((h // k, w // k, img.shape[2]), np.uint16)
+    for i in range(k):
+        for j in range(k):
+            total += img[i:h:k, j:w:k]
+    return ((total + k * k // 2) // (k * k)).astype(np.uint8)
+
+def finalize_plot(plotter, export_path, display_type, ax=None, cbar=True, cbar_info=None,
+                  cbar_kwargs=None, labels=None):
     """
     finalizes the plot by rendering, saving, and returning the requested object.
+    cbar: True, False or 'hidden'. a hidden colorbar is not drawn but keeps its room, so the brain
+    has the same size and place as in a plot with a colorbar.
+    cbar_info: one dict per colorbar, with its mapper, cmap, vminmax and optional title.
+    labels: the region labels from labels.start_labels, written on the figure (matplotlib) or shown
+    on a click (interactive and object).
     """
+    from .labels import find_label_anchors, draw_labels, enable_click_names
+
+    cbar_info = cbar_info if cbar else []
+    if cbar == 'hidden':
+        # the room of the colorbars, or of one if the plot has none
+        cbar_info = cbar_info or [{}]
+    elif cbar_info and display_type != 'matplotlib':
+        add_colorbars(plotter, [c['mapper'] for c in cbar_info],
+                      [c.get('title', '') for c in cbar_info])
+
+    if labels and display_type in ('interactive', 'object'):
+        enable_click_names(plotter, labels)
+    elif labels and display_type == 'pyvista':
+        warnings.warn("labels are not drawn with display_type='pyvista'. Use 'matplotlib' to write "
+                      "them on the figure, or 'interactive' to see a region's name on a click.")
 
     # matplotlib mode: returns (fig, ax) or just ax
     if display_type == 'matplotlib':
@@ -408,15 +475,34 @@ def finalize_plot(plotter, export_path, display_type, ax=None, cbar_info=None, c
         import matplotlib.cm as cm
         import matplotlib.colors as mcolors
 
-        # take screenshot of the 3d scene
-        plotter.render()
-        img = plotter.screenshot(transparent_background=True, return_img=True, scale=5)
+        # take screenshot of the 3d scene, with about twice the pixels the axes get at 300 dpi
+        # (matplotlib 3.11 takes much longer to draw bigger pictures): 5 times the window, made
+        # `shrink` times smaller
+        w, h = plotter.window_size
+        box = ax.get_window_extent()
+        px_per_inch = ax.figure.dpi * 5 * max(w / box.width, h / box.height)
+        shrink = min(16, max(1, int(px_per_inch / 600)))  # the sums fit uint16 up to 16
+        if draws_lines(plotter):
+            # lines a pixel wide (tracts) need more samples: drawn 5 times bigger, averaged below
+            # (after the plotter is closed, which takes less memory)
+            plotter.render()
+            img = plotter.screenshot(transparent_background=True, return_img=True, scale=5)
+            scale = 5 / shrink
+        else:
+            # surfaces are drawn at the size they are shown (the size shrink_screenshot gives),
+            # fxaa smooths their edges
+            plotter.enable_anti_aliasing('fxaa')
+            img = take_screenshot(plotter, (w * 5 // shrink, h * 5 // shrink))
+            scale = img.shape[1] / w
+            shrink = 1
+        label_views = find_label_anchors(plotter, labels['views']) if labels and ax is not None else None
         plotter.close()
 
         # convert to matplotlib figure/axis
         ret_ax = ax
         ret_fig = None
         if img is not None and ax is not None:
+            img = shrink_screenshot(img, shrink)
             ax.imshow(img)
             ax.axis('off')
             ret_fig = ax.get_figure()
@@ -432,6 +518,12 @@ def finalize_plot(plotter, export_path, display_type, ax=None, cbar_info=None, c
             divider = make_axes_locatable(ax)
 
             for i, info in enumerate(cbar_info):
+                cax_pad = 0.3 if i == 0 else 0.8
+                cax_container = divider.append_axes("right", size="1%", pad=cax_pad)
+                cax_container.axis('off')
+                if cbar == 'hidden':
+                    continue
+
                 cmap_name = info.get('cmap', 'coolwarm')
                 vminmax = info.get('vminmax', [0, 1])
                 title = info.get('title', '')
@@ -452,20 +544,28 @@ def finalize_plot(plotter, export_path, display_type, ax=None, cbar_info=None, c
                 sm = cm.ScalarMappable(cmap=cmap_obj, norm=norm)
                 sm.set_array([])
 
-                cax_pad = 0.3 if i == 0 else 0.8
-                cax_container = divider.append_axes("right", size="1%", pad=cax_pad)
-                cax_container.axis('off')
                 cb_height = 0.4
                 cb_bottom = (1.0 - cb_height) / 2.0
                 cax = cax_container.inset_axes([0, cb_bottom, 1.0, cb_height])
 
                 cbar_opts = {}
                 cbar_opts.update(cbar_kwargs or {})
-                cbar = plt.colorbar(sm, cax=cax, **cbar_opts)
+                colorbar = plt.colorbar(sm, cax=cax, **cbar_opts)
 
                 if title:
-                    cbar.set_label(title, fontsize=7)
-                cbar.ax.tick_params(labelsize=7)
+                    colorbar.set_label(title, fontsize=7)
+                colorbar.ax.tick_params(labelsize=7)
+
+        # labels go on last, once the colorbars have taken their room from the axes
+        if label_views is not None and ret_fig is not None:
+            locator = ax.get_axes_locator()
+            if locator:
+                canvas = ret_fig.canvas
+                renderer = canvas.get_renderer() if hasattr(canvas, 'get_renderer') else ret_fig._get_renderer()
+                ax.apply_aspect(locator(ax, renderer))
+            else:
+                ax.apply_aspect()
+            draw_labels(ax, labels, label_views, scale=scale)
 
         # save the full matplotlib figure if path provided
         if export_path and ret_fig is not None:

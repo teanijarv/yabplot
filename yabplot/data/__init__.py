@@ -72,10 +72,16 @@ def get_available_resources(category=None):
         
     return all_resources
 
+# non-cortex files of a brain mesh (*_cb), skipped by get_surface_paths
+BMESH_EXTRA_PREFIXES = ('cerebellum_brainstem',)
+
+
 def get_surface_paths(name, category):
     """
     Fetches and returns the paths to the Left and Right hemisphere files 
     for a given surface resource (meshes or labels).
+
+    For a brain mesh these are the cortex files only, also for ``*_cb`` meshes.
     
     Parameters
     ----------
@@ -103,8 +109,8 @@ def get_surface_paths(name, category):
         # Ignore hidden folders like .git or __MACOSX
         dirs[:] = [d for d in dirs if not d.startswith(('.', '__'))]
         for file in files:
-            # Ignore hidden files
-            if file.startswith('.'): 
+            # Ignore hidden files and non-cortex parts
+            if file.startswith('.') or file.startswith(BMESH_EXTRA_PREFIXES):
                 continue
             
             # Robust checking for Left and Right hemisphere indicators
@@ -117,6 +123,22 @@ def get_surface_paths(name, category):
         raise FileNotFoundError(f"Could not locate both Left and Right hemisphere files for '{name}' in {directory}")
         
     return lh_path, rh_path
+
+def _get_bmesh_extra_paths(name):
+    """Internal: {'L': [...], 'R': [...]} paths of a brain mesh's non-cortex parts (empty unless *_cb)."""
+    directory = _resolve_resource_path(name, 'bmesh')
+    paths = {'L': [], 'R': []}
+    for root, dirs, files in os.walk(directory):
+        dirs[:] = sorted(d for d in dirs if not d.startswith(('.', '__')))
+        for file in sorted(files):
+            if not file.startswith(BMESH_EXTRA_PREFIXES):
+                continue
+            if '.L.' in file:
+                paths['L'].append(os.path.join(root, file))
+            elif '.R.' in file:
+                paths['R'].append(os.path.join(root, file))
+    return paths
+
 
 def get_atlas_regions(atlas, category, custom_atlas_path=None):
     """
@@ -298,7 +320,7 @@ def _find_cortical_files(atlas_dir, strict_name=None):
         csv_path = csv_candidates[0]
     elif len(csv_candidates) > 1:
         # resolve ambiguity
-        filtered = [f for f in csv_candidates if 'conte69' in f]
+        filtered = [f for f in csv_candidates if 'conte69' in os.path.basename(f)]
         if len(filtered) == 1:
             csv_path = filtered[0]
         else:
@@ -313,7 +335,8 @@ def _find_cortical_files(atlas_dir, strict_name=None):
         lut_path = lut_candidates[0]
     elif len(lut_candidates) > 1:
         # resolve ambiguity
-        filtered = [f for f in lut_candidates if 'LUT' in f or 'lut' in f]
+        # by the file name: a folder such as 'my_luts' would match every file
+        filtered = [f for f in lut_candidates if 'lut' in os.path.basename(f).lower()]
         if len(filtered) == 1:
             lut_path = filtered[0]
         else:
@@ -338,7 +361,7 @@ def _get_ordered_names(atlas_dir, file_map):
             if file.endswith('.txt') and 'registry' not in file:
                 txt_files.append(os.path.join(root, file))
     def file_priority(filepath):
-        name = filepath.lower()
+        name = os.path.basename(filepath).lower()
         if 'lut' in name: return 0
         if 'order' in name: return 1
         return 2

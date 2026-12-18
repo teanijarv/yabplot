@@ -1,27 +1,38 @@
 [build-system]
-requires = ["setuptools>=61"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "yabplot"
-version = "0.6.0"
+version = "0.7.0"
 description = "yet another brain plot"
 readme = "README.md"
 requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Toomas Erik Anijärv" }]
 dependencies = [
     "cmocean>=4.0.3",
     "ipywidgets>=8.1.8",
     "matplotlib>=3.10.7",
     "nest-asyncio>=1.6.0",
     "nibabel>=5.3.2",
+    "numpy>=1.24",
     "pandas>=2.3.3",
     "pooch>=1.8.2",
     "pyvista[jupyter]>=0.46.4",
     "scikit-image>=0.25.2",
+    "scipy>=1.11.4",
     "trame>=3.12.0",
     "trame-vtk>=2.10.0",
     "trame-vuetify>=3.1.0",
 ]
+
+[project.urls]
+Homepage = "https://github.com/teanijarv/yabplot"
+Documentation = "https://teanijarv.github.io/yabplot/"
+Issues = "https://github.com/teanijarv/yabplot/issues"
+Paper = "https://doi.org/10.21105/joss.11157"
 
 [project.optional-dependencies]
     docs = [

@@ -10,31 +10,35 @@ import pyvista as pv
 import matplotlib.pyplot as plt
 from matplotlib.colors import ListedColormap, to_rgba, to_rgba_array
 from matplotlib.pyplot import get_cmap
+from scipy import ndimage
 from scipy.ndimage import gaussian_filter
 
 from .data import (
-    get_surface_paths, _resolve_resource_path, _find_cortical_files,
+    get_surface_paths, _get_bmesh_extra_paths, _resolve_resource_path, _find_cortical_files,
     _find_subcortical_files, _find_tract_files, get_atlas_regions,
     get_available_resources
 )
 
 from .utils import (
     load_gii, load_gii2pv, prep_data,
-    generate_distinct_colors, parse_lut
+    generate_distinct_colors, parse_lut, widen_equal_limits
 )
 
 from .mesh import (
     map_values_to_surface, get_puzzle_pieces, apply_internal_blur,
     apply_dilation, get_smooth_mask, lines_from_streamlines,
-    make_cortical_mesh, load_bmesh, extract_polydata, get_region_boundaries
+    make_cortical_mesh, load_bmesh, extract_polydata, get_region_boundaries, make_outline_mesh,
+    _CONTACT_CACHE
 )
 
 from .scene import (
     get_view_configs, prepare_plotter, setup_plotter, add_context_to_view,
-    set_camera, finalize_plot, get_shading_preset, add_colorbars,
-    add_shader, get_outline_kwargs, add_outline_to_view,
-    add_drawing_to_view, add_context_drawing_to_view
+    set_camera, finalize_plot, get_shading_preset,
+    add_shader, get_outline_kwargs, add_outline_to_view, add_region_outlines_to_view, add_mesh_once,
+    shared_actors
 )
+
+from .labels import start_labels, add_label_mesh, label_view_width, region_ids_per_cell, labels_off
 
 
 def _build_contour_layers(contours, lh_v, lh_f, rh_v, rh_f,
@@ -137,12 +141,16 @@ def _build_contour_layers(contours, lh_v, lh_f, rh_v, rh_f,
 
 
 def _render_cortical_views(lh_v, lh_f, lh_vals, rh_v, rh_f, rh_vals, is_cat,
-                           ax, cbar_kwargs,
+                           ax, cbar, cbar_kwargs,
                            views, layout, figsize, cmap, vminmax, nan_color,
                            style, zoom, proc_vertices, display_type, export_path,
                            lut_colors=None, max_id=None,
-                           contour_layers=None, outline=None):
-    """Internal helper to render cortical data."""
+                           contour_layers=None, outline=None, extra_meshes=None,
+                           labels=None, vertex_regions=None):
+    """Internal helper to render cortical data. extra_meshes ({'L', 'R'}) are drawn in nan_color.
+    labels: the region labels from start_labels, with vertex_regions {'L', 'R'}: the region index of
+    each vertex (-1 for none)."""
+    extra_meshes = extra_meshes or {}
 
     # setup colors and vminmax
     n_colors = 256
@@ -156,11 +164,14 @@ def _render_cortical_views(lh_v, lh_f, lh_vals, rh_v, rh_f, rh_vals, is_cat,
         all_vals = np.concatenate([lh_vals, rh_vals])
         vmin = vminmax[0] if vminmax[0] is not None else np.nanmin(all_vals)
         vmax = vminmax[1] if vminmax[1] is not None else np.nanmax(all_vals)
+        vmin, vmax = widen_equal_limits(vmin, vmax)
 
     # process vertices
     results = []
     for v, f, raw in [(lh_v, lh_f, lh_vals), (rh_v, rh_f, rh_vals)]:
         if proc_vertices == 'sharp':
+            # only NaN is missing data; label 0 is the background of atlases and label data
+            if is_cat: raw = np.where(np.asarray(raw) == 0, np.nan, raw)
             base, pieces = get_puzzle_pieces(v, f, raw)
             results.append((base, pieces))
         else:
@@ -178,11 +189,21 @@ def _render_cortical_views(lh_v, lh_f, lh_vals, rh_v, rh_f, rh_vals, is_cat,
 
     # plotter setup
     sel_views = get_view_configs(views)
-    ax, display_type, figsize = prepare_plotter(ax, display_type, sel_views, layout, figsize)
-    plotter, ncols, nrows = setup_plotter(sel_views, layout, figsize, display_type)
+    ax, display_type, figsize = prepare_plotter(ax, display_type, sel_views, layout, figsize,
+                                                label_view_width(labels), cbar)
+    plotter, ncols, nrows = setup_plotter(sel_views, layout, figsize, display_type,
+                                          needs_bottom_row=not is_cat, cbar=cbar)
     shading_params = get_shading_preset(style)
     outline_kwargs = get_outline_kwargs(outline, style)
     scalar_bar_mapper = None
+    # each mesh gets one actor, shown in every view of its hemisphere (see add_mesh_once)
+    actors = shared_actors(display_type)
+    # the outline of each hemisphere and of the parts that get no data, made once
+    if outline_kwargs:
+        width = outline_kwargs['line_width']
+        brain_shells = {'L': make_outline_mesh(make_cortical_mesh(lh_v, lh_f, lh_vals), width),
+                        'R': make_outline_mesh(make_cortical_mesh(rh_v, rh_f, rh_vals), width)}
+        extra_shells = {h: make_outline_mesh(m, width) for h, m in extra_meshes.items()}
 
     for i, (name, cfg) in enumerate(sel_views.items()):
         plotter.subplot(i // ncols, i % ncols)
@@ -196,22 +217,22 @@ def _render_cortical_views(lh_v, lh_f, lh_vals, rh_v, rh_f, rh_vals, is_cat,
             if rh_base.n_points > 0: view_bases.append(rh_base)
             view_pieces.extend(rh_parts)
 
-        # brain meshes
-        for b_mesh in view_bases:
-            actor = plotter.add_mesh(b_mesh, color=nan_color, smooth_shading=True, **shading_params)
-            add_shader(actor, style)
+        # brain meshes, and the parts that get no data
+        view_extras = [m for h, m in extra_meshes.items() if cfg['side'] in [h, 'both']]
+        for b_mesh in view_bases + view_extras:
+            add_mesh_once(plotter, actors, b_mesh, style, color=nan_color, smooth_shading=True,
+                          **shading_params)
 
         # data vertices
         for p_mesh in view_pieces:
             if p_mesh.n_points == 0: continue
             interp = (proc_vertices == 'blur')
 
-            actor = plotter.add_mesh(
-                p_mesh, scalars='Data', cmap=cmap, clim=(vmin, vmax),
+            actor = add_mesh_once(
+                plotter, actors, p_mesh, style, scalars='Data', cmap=cmap, clim=(vmin, vmax),
                 n_colors=n_colors, nan_color=nan_color, show_scalar_bar=False,
                 smooth_shading=True, interpolate_before_map=interp, **shading_params
             )
-            add_shader(actor, style)
             if scalar_bar_mapper is None: scalar_bar_mapper = actor.mapper
 
         # draw region boundary contours if requested
@@ -221,27 +242,34 @@ def _render_cortical_views(lh_v, lh_f, lh_vals, rh_v, rh_f, rh_vals, is_cat,
                     if c_mesh is None:
                         continue
                     if cfg['side'] in [side_key, 'both']:
-                        plotter.add_mesh(c_mesh, **ckw)
+                        add_mesh_once(plotter, actors, c_mesh, **ckw)
 
-        # draw the outline and the shading of a sketch
-        for v, f, raw, side_key in [(lh_v, lh_f, lh_vals, 'L'), (rh_v, rh_f, rh_vals, 'R')]:
-            if cfg['side'] not in [side_key, 'both']: continue
-            if outline_kwargs:
-                add_outline_to_view(plotter, make_cortical_mesh(v, f, raw), **outline_kwargs)
-            if style == 'sketch':
-                add_drawing_to_view(plotter, make_cortical_mesh(v, f, raw), cfg['pos'], line_width=0)
+        # draw the outline
+        if outline_kwargs:
+            for shells in (brain_shells, extra_shells):
+                for side_key, shell in shells.items():
+                    if cfg['side'] in [side_key, 'both']:
+                        add_outline_to_view(plotter, None, shell=shell, **outline_kwargs)
+
+        # which region each pixel shows, for the labels
+        if labels:
+            for v, f, side_key in [(lh_v, lh_f, 'L'), (rh_v, rh_f, 'R')]:
+                if cfg['side'] in [side_key, 'both']:
+                    ids = vertex_regions[side_key]
+                    add_label_mesh(labels, plotter.renderer, make_cortical_mesh(v, f, ids),
+                                   cell_regions=region_ids_per_cell(f, ids))
+            for e_mesh in view_extras:
+                add_label_mesh(labels, plotter.renderer, e_mesh)
 
         set_camera(plotter, cfg, zoom=zoom)
         plotter.hide_axes()
 
     cbar_info = []
     if not is_cat and scalar_bar_mapper:
-        if display_type != 'matplotlib':
-            add_colorbars(plotter, [scalar_bar_mapper], [''], nrows, figsize)
-        else:
-            cbar_info.append({'cmap': cmap, 'vminmax': [vmin, vmax]})
+        cbar_info.append({'mapper': scalar_bar_mapper, 'cmap': cmap, 'vminmax': [vmin, vmax]})
 
-    return finalize_plot(plotter, export_path, display_type, ax=ax, cbar_info=cbar_info, cbar_kwargs=cbar_kwargs)
+    return finalize_plot(plotter, export_path, display_type, ax=ax, cbar=cbar, cbar_info=cbar_info,
+                         cbar_kwargs=cbar_kwargs, labels=labels)
 
 
 def get_base_name(name):
@@ -261,10 +289,12 @@ def get_base_name(name):
 
 ### PLOT FOR ATLAS-BASED CORTICAL DATA ###
 
-def plot_cortical(data=None, atlas=None, custom_atlas_path=None, ax=None, cbar_kwargs=None, views=None, layout=None,
+def plot_cortical(data=None, atlas=None, custom_atlas_path=None,
+                  ax=None, cbar=True, cbar_kwargs=None, views=None, layout=None,
                   bmesh='midthickness', figsize=None, cmap='coolwarm', vminmax=[None, None],
                   nan_color=(1.0, 1.0, 1.0), style='default', zoom=1.2, proc_vertices='sharp',
-                  display_type='matplotlib', export_path=None, contours=False, outline=None):
+                  display_type='matplotlib', export_path=None, contours=False, outline=None,
+                  labels=None, label_style='callouts', label_kwargs=None):
     """
     Visualize data on the cortical surface using a specified atlas.
 
@@ -273,9 +303,9 @@ def plot_cortical(data=None, atlas=None, custom_atlas_path=None, ax=None, cbar_k
 
     Parameters
     ----------
-    data : dict, list, numpy.ndarray, optional
+    data : dict, list, numpy.ndarray, pandas.Series, pandas.DataFrame, optional
         Data to map onto the cortex.
-        If dict: Keys must match region names in the atlas (see `yabplot.get_atlas_regions`).
+        If dict/pd.Series/pd.DataFrame: Keys must match region names in the atlas (see `yabplot.get_atlas_regions`).
         If array/list: Must match the exact length and order of the atlas regions.
         If None: The atlas is plotted with categorical colors (one color per region).
     atlas : str, optional
@@ -285,34 +315,44 @@ def plot_cortical(data=None, atlas=None, custom_atlas_path=None, ax=None, cbar_k
     custom_atlas_path : str, optional
         Path to a local directory containing custom atlas files. The directory must
         contain a CSV mapping regions to vertices and a LUT text file. If provided, `atlas` is ignored.
-    views : list of str, optional
-        Views to display. Can be a list of presets ('left_lateral', 'right_medial', etc.)
-        or a dictionary of camera configurations. Defaults to all views.
+    ax : matplotlib.axes.Axes, optional
+        Matplotlib axis to render into if display_type is 'matplotlib'.
+    cbar : bool or 'hidden', optional
+        Whether to draw the colorbar. False leaves it out. 'hidden' leaves its room empty, so the
+        brain has the same size and place as in a plot with a colorbar, e.g. to line up brains that
+        share one colorbar. Default is True.
+    cbar_kwargs : dict, optional
+        Arguments passed to the colorbar (`matplotlib.pyplot.colorbar`).
+    views : str, list of str or dict, optional
+        Views to display: a preset or a list of presets ('left_lateral', 'right_medial', etc.),
+        or your own cameras as a dict ``{name: {'pos': (x, y, z), 'up': (x, y, z), 'side': 'L'}}``
+        ('pos' is the direction the camera looks from; 'side' is the hemisphere shown, 'L', 'R'
+        or 'both', the default). Defaults to all views.
     layout : tuple (rows, cols), optional
         Grid layout for subplots. If None, automatically calculated based on the number of views.
     bmesh : str
         Name of the background context brain mesh (e.g., 'midthickness', 'white', 'swm', etc).
-        Default is 'midthickness'.
+        Default is 'midthickness'. The ``*_cb`` meshes (e.g., 'midthickness_cb') add the
+        cerebellum and brainstem, drawn in `nan_color`; the data goes on the cortex only.
     figsize : tuple (width, height), optional
         Window size in inches. If None, automatically calculated based on the number of views and layout.
     cmap : str or matplotlib.colors.Colormap, optional
-        Colormap for continuous data. Ignored if `data` is None. Default is 'RdYlBu_r'.
+        Colormap for continuous data. Ignored if `data` is None. Default is 'coolwarm'.
     vminmax : list [min, max], optional
         Manual lower and upper bounds for the colormap. If [None, None],
         bounds are inferred from the data range.
     nan_color : tuple or str, optional
-        Color for regions with missing (NaN) data or the medial wall. Default is white.
+        Color for regions with missing (NaN) data or the medial wall, and for the cerebellum
+        and brainstem of a ``*_cb`` bmesh. Default is white.
     style : str, optional
-        3D-looking ('default', 'matte', 'glossy', 'sculpted', 'soft') or 2D-looking style
-        ('flat', 'toon', 'sketch'). The 2D-looking ones have an `outline` by default. The dots
-        and lines of a 'sketch' are drawn for the camera angle of each view, so they do not
-        follow when the brain is rotated.
+        3D-looking ('default', 'matte', 'sculpted', 'soft') or 2D-looking style ('flat', 'toon').
+        The 2D-looking ones have an `outline` by default.
     zoom : float, optional
         Camera zoom level. >1.0 zooms in, <1.0 zooms out. Default is 1.2.
     proc_vertices : str or None, optional
         Whether to process the vertices edges according to geometry of bmesh.
         Set to None to not perform.
-        'blur': Applies simple blurring between different color vertices.
+        'blur': Applies simple blurring between different color vertices (only with `data`).
         'sharp': Applies sharpening of the resolution of different color vertices (default).
     display_type : {'matplotlib', 'interactive', 'pyvista', 'object'}, optional
         'matplotlib': returns a matplotlib figure and axis (default).
@@ -337,9 +377,24 @@ def plot_cortical(data=None, atlas=None, custom_atlas_path=None, ax=None, cbar_k
           style dict merged with the global defaults. Same keys as style dict.
     outline : bool or dict, optional
         Draw an outline around the brain and its folds (`contours` is for the borders between
-        regions). By default it is drawn for the 2D-looking styles ('flat', 'toon' and 'sketch')
+        regions). By default it is drawn for the 2D-looking styles ('flat' and 'toon')
         and left out for the others. Use True or False to choose, or a dict to change its look,
         e.g. ``{'color': 'gray', 'line_width': 1.0}`` (width in mm, default is black and 0.6).
+    labels : bool, str, list, numpy.ndarray or dict, optional
+        Write region names on the figure. Default None (no labels). True labels every region that
+        shows in a view; a name, a list of names or a bool array (one value per region, in the order
+        of `yabplot.get_atlas_regions`) labels those; a dict ``{name: text}`` labels those with your
+        own text. A label goes on each view where its region is visible. With
+        display_type='interactive', a click on a region shows its name (and value) instead.
+    label_style : {'callouts', 'names', 'numbers'}, optional
+        'callouts' (default): the names beside the brain, each with a line to its region. In a
+        figure yabplot makes, the views get wider to make room. 'names': the names on the regions; a
+        name that would cover another is left out. 'numbers': a number on each region (its place in
+        `yabplot.get_atlas_regions`, from 1) and a key below the figure.
+    label_kwargs : dict, optional
+        Look of the labels: 'fontsize' (in points, default 5), 'color' (of the text, default black),
+        'halo' (outline around the text, default white, None for none), 'line_color' and
+        'line_width' (of the callout lines, default '#333333' and 0.4).
 
     Returns
     -------
@@ -355,11 +410,16 @@ def plot_cortical(data=None, atlas=None, custom_atlas_path=None, ax=None, cbar_k
     if atlas is None and custom_atlas_path is None:
         atlas = 'aparc'
     is_cat = (data is None)
+    # 'blur' mixes neighbouring label ids, which would draw wrong regions on the edges
+    if is_cat and proc_vertices not in ('sharp', None):
+        raise ValueError("proc_vertices must be 'sharp' or None for an atlas without data.")
 
-    # load brain mesh
+    # load brain mesh, and the cerebellum and brainstem of a *_cb mesh
     b_lh_path, b_rh_path = get_surface_paths(bmesh, 'bmesh')
     lh_v, lh_f = load_gii(b_lh_path)
     rh_v, rh_f = load_gii(b_rh_path)
+    extra_meshes = {h: pv.merge([load_gii2pv(p) for p in paths])
+                    for h, paths in _get_bmesh_extra_paths(bmesh).items() if paths}
 
     # resolve atlas
     atlas_dir = _resolve_resource_path(atlas, 'cortical', custom_path=custom_atlas_path)
@@ -369,8 +429,11 @@ def plot_cortical(data=None, atlas=None, custom_atlas_path=None, ax=None, cbar_k
     # load mapping data
     tar_labels = np.loadtxt(csv_path, dtype=int)
     lut_ids, lut_colors, lut_names, max_id = parse_lut(lut_path)
+    names = [lut_names[i] for i in lut_ids]
 
-    # map data
+    # map data (names that are not regions of the atlas are left out with a warning)
+    if isinstance(data, (dict, pd.Series, pd.DataFrame)):
+        data = prep_data(data, names, atlas, 'cortical')
     all_vals = map_values_to_surface(data, tar_labels, lut_ids, lut_names)
     lh_vals_raw = all_vals[:len(lh_v)]
     rh_vals_raw = all_vals[len(lh_v):]
@@ -385,21 +448,36 @@ def plot_cortical(data=None, atlas=None, custom_atlas_path=None, ax=None, cbar_k
             lut_ids, lut_names, n_lh
         )
 
+    # labels: the region of each vertex, in the order of get_atlas_regions
+    region_labels = start_labels(
+        labels, names, label_style, label_kwargs,
+        values=dict(zip(names, map_values_to_surface(data, lut_ids, lut_ids, lut_names)))
+        if data is not None else None)
+    vertex_regions = None
+    if region_labels:
+        id_to_index = np.full(max_id + 1, -1)
+        id_to_index[lut_ids] = np.arange(len(lut_ids))
+        inside = (tar_labels >= 0) & (tar_labels <= max_id)
+        index = np.where(inside, id_to_index[np.clip(tar_labels, 0, max_id)], -1)
+        vertex_regions = {'L': index[:len(lh_v)], 'R': index[len(lh_v):]}
+
     # render
     return _render_cortical_views(
-        lh_v, lh_f, lh_vals_raw, rh_v, rh_f, rh_vals_raw, is_cat, ax, cbar_kwargs,
+        lh_v, lh_f, lh_vals_raw, rh_v, rh_f, rh_vals_raw, is_cat, ax, cbar, cbar_kwargs,
         views, layout, figsize, cmap, vminmax, nan_color, style,
         zoom, proc_vertices, display_type, export_path, lut_colors, max_id,
-        contour_layers, outline
+        contour_layers, outline, extra_meshes, region_labels, vertex_regions
     )
 
 
 
 ### PLOT FOR VERTEX-WISE CORTICAL DATA ###
 
-def plot_vertexwise(lh, rh, scalars='Data', ax=None, cbar_kwargs=None, views=None, layout=None, figsize=None,
+def plot_vertexwise(lh, rh, scalars='Data',
+                    ax=None, cbar=True, cbar_kwargs=None, views=None, layout=None, figsize=None,
                     cmap='coolwarm', vminmax=[None, None], nan_color=(1.0, 1.0, 1.0), style='default', zoom=1.2,
-                    display_type='matplotlib', export_path=None, lut=None, proc_vertices='sharp', outline=None):
+                    display_type='matplotlib', export_path=None, lut=None, proc_vertices='sharp', outline=None,
+                    labels=None, label_style='callouts', label_kwargs=None):
     """
     Visualize arbitrary per-vertex scalar data on a user-supplied brain mesh.
 
@@ -416,9 +494,19 @@ def plot_vertexwise(lh, rh, scalars='Data', ax=None, cbar_kwargs=None, views=Non
     scalars : str, optional
         The string key corresponding to the scalar data array in the PyVista
         point data dictionary. Default is 'Data'.
-    views : list of str, optional
-        Can be a list of presets ('left_lateral', 'right_medial', etc.)
-        or a dictionary of camera configurations. Defaults to all views.
+    ax : matplotlib.axes.Axes, optional
+        Matplotlib axis to render into if display_type is 'matplotlib'.
+    cbar : bool or 'hidden', optional
+        Whether to draw the colorbar. False leaves it out. 'hidden' leaves its room empty, so the
+        brain has the same size and place as in a plot with a colorbar, e.g. to line up brains that
+        share one colorbar. Default is True.
+    cbar_kwargs : dict, optional
+        Arguments passed to the colorbar (`matplotlib.pyplot.colorbar`).
+    views : str, list of str or dict, optional
+        Views to display: a preset or a list of presets ('left_lateral', 'right_medial', etc.),
+        or your own cameras as a dict ``{name: {'pos': (x, y, z), 'up': (x, y, z), 'side': 'L'}}``
+        ('pos' is the direction the camera looks from; 'side' is the hemisphere shown, 'L', 'R'
+        or 'both', the default). Defaults to all views.
     layout : tuple (rows, cols), optional
         Grid layout for subplots. If None, auto-calculated.
     figsize : tuple (width, height), optional
@@ -430,10 +518,8 @@ def plot_vertexwise(lh, rh, scalars='Data', ax=None, cbar_kwargs=None, views=Non
     nan_color : tuple or str, optional
         Color for NaN vertices. Default is white.
     style : str, optional
-        3D-looking ('default', 'matte', 'glossy', 'sculpted', 'soft') or 2D-looking style
-        ('flat', 'toon', 'sketch'). The 2D-looking ones have an `outline` by default. The dots
-        and lines of a 'sketch' are drawn for the camera angle of each view, so they do not
-        follow when the brain is rotated.
+        3D-looking ('default', 'matte', 'sculpted', 'soft') or 2D-looking style ('flat', 'toon').
+        The 2D-looking ones have an `outline` by default.
     zoom : float, optional
         Camera zoom level. Default is 1.2.
     display_type : {'matplotlib', 'interactive', 'pyvista', 'object'}, optional
@@ -456,9 +542,24 @@ def plot_vertexwise(lh, rh, scalars='Data', ax=None, cbar_kwargs=None, views=Non
         'sharp': Applies sharpening of the resolution of different color vertices (default).
     outline : bool or dict, optional
         Draw an outline around the brain and its folds. By default it is drawn for the 2D-looking
-        styles ('flat', 'toon' and 'sketch') and left out for the others. Use True or False to choose,
+        styles ('flat' and 'toon') and left out for the others. Use True or False to choose,
         or a dict to change its look, e.g. ``{'color': 'gray', 'line_width': 1.0}`` (width in mm,
         default is black and 0.6).
+    labels : bool or dict, optional
+        Only with `lut`: write the label values on the figure. Default None (no labels). True writes
+        each label value (e.g. 1, 2) and a list of values writes those; a dict ``{value: text}``
+        names the values in it, e.g. ``{1: 'cluster 1', 2: 'cluster 2'}``. A label goes on each
+        view where its label is visible. With display_type='interactive', a click on a label shows
+        its text instead.
+    label_style : {'callouts', 'names', 'numbers'}, optional
+        'callouts' (default): the texts beside the brain, each with a line to its label. In a figure
+        yabplot makes, the views get wider to make room. 'names': the texts on the labels; one that
+        would cover another is left out. 'numbers': the label value on each label and a key below
+        the figure.
+    label_kwargs : dict, optional
+        Look of the labels: 'fontsize' (in points, default 5), 'color' (of the text, default black),
+        'halo' (outline around the text, default white, None for none), 'line_color' and
+        'line_width' (of the callout lines, default '#333333' and 0.4).
 
     Returns
     -------
@@ -503,11 +604,11 @@ def plot_vertexwise(lh, rh, scalars='Data', ax=None, cbar_kwargs=None, views=Non
     max_id = None
     if is_cat:
         # labels must be whole numbers (NaN is allowed and treated as background)
-        labels = np.concatenate([lh_vals_raw, rh_vals_raw])
-        labels = labels[~np.isnan(labels)]
-        if not np.all(labels == np.round(labels)):
+        label_values = np.concatenate([lh_vals_raw, rh_vals_raw])
+        label_values = label_values[~np.isnan(label_values)]
+        if not np.all(label_values == np.round(label_values)):
             raise ValueError("lut requires whole-number labels (e.g., 0, 1, 2) but data contains other values.")
-        max_label = int(labels.max()) if labels.size else 0
+        max_label = int(label_values.max()) if label_values.size else 0
         if isinstance(lut, str) and lut == 'auto':
             lut = generate_distinct_colors(max_label + 1, seed=42)
         if max_label >= len(lut):
@@ -521,25 +622,54 @@ def plot_vertexwise(lh, rh, scalars='Data', ax=None, cbar_kwargs=None, views=Non
         # edge processing works per label, so continuous data is plotted as is
         proc_vertices = None
 
+    # labels name the label values (0 is the background); their number is the value itself
+    region_labels, vertex_regions = None, None
+    if not labels_off(labels):
+        if not is_cat:
+            raise ValueError("labels needs a lut: they name the label values of categorical data.")
+        values = sorted({int(v) for v in label_values if v > 0})
+        if isinstance(labels, dict):
+            given = {int(k): str(t) for k, t in labels.items()}
+        elif isinstance(labels, (bool, np.bool_)):
+            given = {v: str(v) for v in values}
+        else:
+            given = {int(k): str(int(k)) for k in np.atleast_1d(labels)}
+        unknown = sorted(set(given) - set(values))
+        if unknown:
+            warnings.warn(f"labels: ignoring label values that are not in the data: {unknown}")
+        # a region per label value, named by its text when it has one
+        names = [given.get(v, str(v)) for v in values]
+        region_labels = start_labels(
+            [given[v] for v in values if v in given], names, label_style, label_kwargs,
+            numbers=dict(zip(names, values)))
+        lookup = np.full(max_label + 1, -1)
+        lookup[values] = np.arange(len(values))
+        vertex_regions = {}
+        for side, raw in (('L', lh_vals_raw), ('R', rh_vals_raw)):
+            raw = np.nan_to_num(np.asarray(raw, dtype=float), nan=0).astype(int)
+            vertex_regions[side] = np.where(raw > 0, lookup[np.clip(raw, 0, max_label)], -1)
+
     # render
     return _render_cortical_views(
-        lh_v, lh_f, lh_vals_raw, rh_v, rh_f, rh_vals_raw, is_cat, ax, cbar_kwargs,
+        lh_v, lh_f, lh_vals_raw, rh_v, rh_f, rh_vals_raw, is_cat, ax, cbar, cbar_kwargs,
         views, layout, figsize, cmap, vminmax, nan_color, style,
         zoom, proc_vertices, display_type, export_path, lut_colors=lut, max_id=max_id,
-        outline=outline
+        outline=outline, labels=region_labels, vertex_regions=vertex_regions
     )
 
 
 
 ### PLOT FOR ATLAS-BASED SUBCORTICAL DATA ###
 
-def plot_subcortical(data=None, atlas=None, custom_atlas_path=None, ax=None, cbar_kwargs=None, views=None, layout=None,
+def plot_subcortical(data=None, atlas=None, custom_atlas_path=None,
+                     ax=None, cbar=True, cbar_kwargs=None, views=None, layout=None,
                      figsize=None, cmap=None, vminmax=[None, None], nan_color='#cccccc',
                      nan_alpha=1.0, style='default', bmesh='midthickness',
                      bmesh_alpha=0.15, bmesh_color='lightgray', zoom=1.2, display_type='matplotlib',
                      export_path=None, custom_atlas_proc=dict(smooth_i=15, smooth_f=0.6),
                      atlas_color_seed=42, plot_regions_separately=False,
-                     shared_hemisphere_colors=False, outline=None, bmesh_style='default'):
+                     shared_hemisphere_colors=False, outline=None, bmesh_style='default',
+                     labels=None, label_style='callouts', label_kwargs=None):
     """
     Visualize data on the subcortical structures using a specified atlas.
 
@@ -558,9 +688,19 @@ def plot_subcortical(data=None, atlas=None, custom_atlas_path=None, ax=None, cba
         Defaults to 'aseg' if neither atlas nor custom_atlas_path is provided.
     custom_atlas_path : str, optional
         Path to a local directory containing .vtk or .gii mesh files for each region.
-    views : list of str, optional
-        Views to display. Can be a list of presets ('left_lateral', 'right_medial', etc.)
-        or a dictionary of camera configurations. Defaults to all views.
+    ax : matplotlib.axes.Axes, optional
+        Matplotlib axis to render into if display_type is 'matplotlib'.
+    cbar : bool or 'hidden', optional
+        Whether to draw the colorbar. False leaves it out. 'hidden' leaves its room empty, so the
+        brain has the same size and place as in a plot with a colorbar, e.g. to line up brains that
+        share one colorbar. Default is True.
+    cbar_kwargs : dict, optional
+        Arguments passed to the colorbar (`matplotlib.pyplot.colorbar`).
+    views : str, list of str or dict, optional
+        Views to display: a preset or a list of presets ('left_lateral', 'right_medial', etc.),
+        or your own cameras as a dict ``{name: {'pos': (x, y, z), 'up': (x, y, z), 'side': 'L'}}``
+        ('pos' is the direction the camera looks from; 'side' is the hemisphere shown, 'L', 'R'
+        or 'both', the default). Defaults to all views.
     layout : tuple (rows, cols), optional
         Grid layout for subplots. If None, automatically calculated based on the number of views.
     figsize : tuple (width, height), optional
@@ -578,13 +718,12 @@ def plot_subcortical(data=None, atlas=None, custom_atlas_path=None, ax=None, cba
     nan_alpha : float, optional
         Opacity (0.0 to 1.0) for regions with no data. Set to 0.0 to hide them.
     style : str, optional
-        3D-looking ('default', 'matte', 'glossy', 'sculpted', 'soft') or 2D-looking style
-        ('flat', 'toon', 'sketch'). The 2D-looking ones have an `outline` by default. The dots
-        and lines of a 'sketch' are drawn for the camera angle of each view, so they do not
-        follow when the brain is rotated.
+        3D-looking ('default', 'matte', 'sculpted', 'soft') or 2D-looking style ('flat', 'toon').
+        The 2D-looking ones have an `outline` by default.
     bmesh : pyvista.PolyData or dict, optional
         Configure background context brain mesh. Accepts a string
-        (e.g., 'midthickness', 'white', 'swm', etc), single PolyData (used for both hemispheres)
+        (e.g., 'midthickness', 'white', 'swm', etc; 'midthickness_cb' etc. add the cerebellum
+        and brainstem), single PolyData (used for both hemispheres)
         or a dict with 'L'/'R' keys. Default is 'midthickness'.
     bmesh_alpha : float, optional
         Opacity of the context brain mesh. Default is 0.15.
@@ -621,8 +760,8 @@ def plot_subcortical(data=None, atlas=None, custom_atlas_path=None, ax=None, cba
         region + view is opened and the axes are returned as a list.
         All renders share the same camera framing, so regions keep their relative
         position and size, and the same size: `figsize` if given, else 3.5 x 3 inches.
-        `ax`, `layout`, `display_type` and `cbar_kwargs` are not used in this mode and
-        no colorbar is drawn. Default is False.
+        `ax`, `layout`, `display_type`, `cbar` and `cbar_kwargs` are not used in this mode
+        and no colorbar is drawn. Default is False.
     shared_hemisphere_colors : bool, optional
         If True, bilateral region pairs (e.g. ``putamen_l`` / ``putamen_r``) are drawn
         in the same color, so each structure reads as one color across both hemispheres.
@@ -633,14 +772,32 @@ def plot_subcortical(data=None, atlas=None, custom_atlas_path=None, ax=None, cba
         Only applies in atlas (no-data) mode; ignored when `data` is given. If False
         (default), every region is assigned its own independent color.
     outline : bool or dict, optional
-        Draw an outline around each region. By default it is drawn for the 2D-looking
-        styles ('flat', 'toon' and 'sketch') and left out for the others. Use True or False to choose,
-        or a dict to change its look, e.g. ``{'color': 'gray', 'line_width': 1.0}`` (width in mm,
-        default is black and 0.6). Regions made transparent with `nan_alpha` get no
-        outline. With `plot_regions_separately`, the 'flat' style has no outline by default.
+        Draw an outline around the regions, and a line where two regions touch. By default it is
+        drawn for the 2D-looking styles ('flat' and 'toon') and left out for the others.
+        Use True or False to choose, or a dict to change its look, e.g.
+        ``{'color': 'gray', 'line_width': 1.0, 'border_width': 0.5}`` (default black, 0.6 and
+        0.6 times `line_width`). Widths are in mm for a view of the whole brain and scale with the
+        view. Regions made transparent with `nan_alpha` get no outline. With
+        `plot_regions_separately`, each region gets its own outline, and 'flat' has none by default.
     bmesh_style : {'default', 'glass'}, optional
         Look of the context brain. 'default' has the same transparency everywhere, 'glass' is clear
         in the middle and darker towards the edges, so it covers less of the data.
+    labels : bool, str, list, numpy.ndarray or dict, optional
+        Write region names on the figure. Default None (no labels). True labels every region that
+        shows in a view; a name, a list of names or a bool array (one value per region, in the order
+        of `yabplot.get_atlas_regions`) labels those; a dict ``{name: text}`` labels those with your
+        own text. A label goes on each view where its region is visible. Regions made transparent
+        with `nan_alpha` get no label. Not used with `plot_regions_separately`. With
+        display_type='interactive', a click on a region shows its name (and value) instead.
+    label_style : {'callouts', 'names', 'numbers'}, optional
+        'callouts' (default): the names beside the brain, each with a line to its region. In a
+        figure yabplot makes, the views get wider to make room. 'names': the names on the regions; a
+        name that would cover another is left out. 'numbers': a number on each region (its place in
+        `yabplot.get_atlas_regions`, from 1) and a key below the figure.
+    label_kwargs : dict, optional
+        Look of the labels: 'fontsize' (in points, default 5), 'color' (of the text, default black),
+        'halo' (outline around the text, default white, None for none), 'line_color' and
+        'line_width' (of the callout lines, default '#333333' and 0.4).
 
     Returns
     -------
@@ -683,7 +840,7 @@ def plot_subcortical(data=None, atlas=None, custom_atlas_path=None, ax=None, cba
         valid_vals = [v for v in d_data.values() if pd.notna(v)]
         vmin = vminmax[0] if vminmax[0] is not None else (min(valid_vals) if valid_vals else 0)
         vmax = vminmax[1] if vminmax[1] is not None else (max(valid_vals) if valid_vals else 1)
-        c_vlim = [vmin, vmax]
+        c_vlim = list(widen_equal_limits(vmin, vmax))
     else:
         # determine the key for each region: base name (hemisphere-shared) or the raw name
         color_keys = (
@@ -717,6 +874,8 @@ def plot_subcortical(data=None, atlas=None, custom_atlas_path=None, ax=None, cba
     outline_kwargs = get_outline_kwargs(outline, style)
 
     if plot_regions_separately:
+        if not labels_off(labels):
+            warnings.warn("labels are not drawn with plot_regions_separately: each image already shows one region.")
         # per-region output; export_path is always a directory here
         do_export = export_path is not None
         if do_export:
@@ -778,13 +937,8 @@ def plot_subcortical(data=None, atlas=None, custom_atlas_path=None, ax=None, cba
                 set_camera(indiv_plotter, cfg, zoom=zoom)
                 for name, actor in region_actors.items():
                     actor.SetVisibility(name == target_name)
-                opacity = region_actors[target_name].prop.opacity
-                if outline_kwargs and opacity == 1:
+                if outline_kwargs and region_actors[target_name].prop.opacity == 1:
                     add_outline_to_view(indiv_plotter, meshes[target_name], **outline_kwargs)
-                if style == 'sketch':
-                    add_context_drawing_to_view(indiv_plotter, ctx_meshes, cfg)
-                    add_drawing_to_view(indiv_plotter, meshes[target_name], cfg['pos'], line_width=0,
-                                        opacity=opacity)
                 indiv_plotter.hide_axes()
 
                 if do_export:
@@ -804,14 +958,19 @@ def plot_subcortical(data=None, atlas=None, custom_atlas_path=None, ax=None, cba
         return None if do_export else region_axes
 
     # setup plotter (combined / normal path)
-    ax, display_type, figsize = prepare_plotter(ax, display_type, sel_views, layout, figsize)
+    region_labels = start_labels(labels, rmesh_names, label_style, label_kwargs,
+                                 values=d_data if data is not None else None)
+    ax, display_type, figsize = prepare_plotter(ax, display_type, sel_views, layout, figsize,
+                                                label_view_width(region_labels), cbar)
     needs_bottom = (data is not None)
     plotter, ncols, nrows = setup_plotter(sel_views, layout, figsize, display_type,
-                                          needs_bottom_row=needs_bottom)
+                                          needs_bottom_row=needs_bottom, cbar=cbar)
     scalar_bar_mapper = None
 
     # pre-calculate side tokens for all meshes to avoid regex in loops
     side_info = {n: _get_side_tokens(n) for n in meshes.keys()}
+    # each region gets one actor, shown in every view (see add_mesh_once)
+    actors = shared_actors(display_type)
 
     # plotting loop
     for i, (view_name, cfg) in enumerate(sel_views.items()):
@@ -821,10 +980,8 @@ def plot_subcortical(data=None, atlas=None, custom_atlas_path=None, ax=None, cba
         add_context_to_view(plotter, ctx_meshes, cfg['side'], bmesh_alpha, bmesh_color,
                             bmesh_style, **shading_params)
 
-        if style == 'sketch':
-            add_context_drawing_to_view(plotter, ctx_meshes, cfg)
-
         # add regions
+        outlined = []
         for name, mesh in meshes.items():
             # side filtering using pre-calculated tokens
             is_left, is_right = side_info[name]
@@ -849,29 +1006,29 @@ def plot_subcortical(data=None, atlas=None, custom_atlas_path=None, ax=None, cba
                 color = d_atlas_colors[name]
                 props.update({'color': color, 'opacity': 1.0})
 
-            actor = plotter.add_mesh(mesh, **props)
-            add_shader(actor, style)
+            actor = add_mesh_once(plotter, actors, mesh, style, **props)
             # an outline would shine through transparent regions
             if outline_kwargs and props['opacity'] == 1:
-                add_outline_to_view(plotter, mesh, **outline_kwargs)
-            if style == 'sketch':
-                add_drawing_to_view(plotter, mesh, cfg['pos'], line_width=0, opacity=props['opacity'])
+                outlined.append(mesh)
+            if region_labels and props['opacity'] == 1:
+                add_label_mesh(region_labels, plotter.renderer, mesh, region=name)
 
             if data is not None and scalar_bar_mapper is None and 'scalars' in props:
                  scalar_bar_mapper = actor.mapper
 
         set_camera(plotter, cfg, zoom=zoom)
+        # after the camera, the line width follows the view size
+        if outlined:
+            add_region_outlines_to_view(plotter, outlined, **outline_kwargs)
         plotter.hide_axes()
 
     # colorbar
     cbar_info = []
     if needs_bottom and scalar_bar_mapper:
-        if display_type != 'matplotlib':
-            add_colorbars(plotter, [scalar_bar_mapper], [''], nrows, figsize)
-        else:
-            cbar_info.append({'cmap': cmap, 'vminmax': c_vlim})
+        cbar_info.append({'mapper': scalar_bar_mapper, 'cmap': cmap, 'vminmax': c_vlim})
 
-    return finalize_plot(plotter, export_path, display_type, ax=ax, cbar_info=cbar_info, cbar_kwargs=cbar_kwargs)
+    return finalize_plot(plotter, export_path, display_type, ax=ax, cbar=cbar, cbar_info=cbar_info,
+                         cbar_kwargs=cbar_kwargs, labels=region_labels)
 
 
 
@@ -887,15 +1044,19 @@ def clear_cache():
     """manually clears the global geometry cache to free ram."""
     global _STATIC_CACHE
     _STATIC_CACHE.clear()
+    _CONTACT_CACHE.clear()
     gc.collect()
     print("geometry cache cleared.")
 
 def _get_side_tokens(name):
     """pre-calculates side identity for a given mesh name."""
-    tokens = set(re.split(r'[^a-z0-9]+', name.lower()))
-    is_left = any(x in tokens for x in ['left', 'l', 'lh'])
-    is_right = any(x in tokens for x in ['right', 'r', 'rh'])
-    return is_left, is_right
+    tokens = [t for t in re.split(r'[^a-z0-9]+', name.lower()) if t]
+    left, right = {'left', 'l', 'lh'}, {'right', 'r', 'rh'}
+    # a side word at the start or end wins (R-Pu.l is the right lateral pulvinar)
+    for t in tokens[:1] + tokens[-1:]:
+        if t in left or t in right:
+            return t in left, t in right
+    return bool(left & set(tokens)), bool(right & set(tokens))
 
 def _retrieve_static_mesh(category, fpath, **kwargs):
     """retrieves a mesh from lru cache or loads from disk."""
@@ -936,13 +1097,15 @@ def _retrieve_static_mesh(category, fpath, **kwargs):
         print(f"failed to load {category} mesh {fpath}: {e}")
         return None
 
-def plot_tracts(data=None, atlas=None, custom_atlas_path=None, ax=None, cbar_kwargs=None, views=None, layout=None,
+def plot_tracts(data=None, atlas=None, custom_atlas_path=None,
+                ax=None, cbar=True, cbar_kwargs=None, views=None, layout=None,
                 figsize=None, cmap='coolwarm', alpha=1.0, vminmax=[None, None],
                 nan_color='#BDBDBD', nan_alpha=1.0, style='default',
                 bmesh='midthickness', bmesh_alpha=0.15, bmesh_color='lightgray',
                 zoom=1.2, orientation_coloring=False, display_type='matplotlib',
                 tract_kwargs=dict(render_lines_as_tubes=True, line_width=1.2),
-                export_path=None, outline=None, bmesh_style='default'):
+                export_path=None, outline=None, bmesh_style='default',
+                labels=None, label_style='callouts', label_kwargs=None):
     """
     Visualize data on the white matter tractography bundles using a specified atlas.
 
@@ -962,9 +1125,19 @@ def plot_tracts(data=None, atlas=None, custom_atlas_path=None, ax=None, cbar_kwa
         Defaults to 'xtract_tiny'.
     custom_atlas_path : str, optional
         Path to a local directory containing .trk files for each tract.
-    views : list of str, optional
-        Views to display. Can be a list of presets ('left_lateral', 'right_medial', etc.)
-        or a dictionary of camera configurations. Defaults to all views.
+    ax : matplotlib.axes.Axes, optional
+        Matplotlib axis to render into if display_type is 'matplotlib'.
+    cbar : bool or 'hidden', optional
+        Whether to draw the colorbar. False leaves it out. 'hidden' leaves its room empty, so the
+        brain has the same size and place as in a plot with a colorbar, e.g. to line up brains that
+        share one colorbar. Default is True.
+    cbar_kwargs : dict, optional
+        Arguments passed to the colorbar (`matplotlib.pyplot.colorbar`).
+    views : str, list of str or dict, optional
+        Views to display: a preset or a list of presets ('left_lateral', 'right_medial', etc.),
+        or your own cameras as a dict ``{name: {'pos': (x, y, z), 'up': (x, y, z), 'side': 'L'}}``
+        ('pos' is the direction the camera looks from; 'side' is the hemisphere shown, 'L', 'R'
+        or 'both', the default). Defaults to all views.
     layout : tuple (rows, cols), optional
         Grid layout for subplots. If None, automatically calculated based on the number of views.
     figsize : tuple (width, height), optional
@@ -981,13 +1154,12 @@ def plot_tracts(data=None, atlas=None, custom_atlas_path=None, ax=None, cbar_kwa
     nan_alpha : float, optional
         Opacity (0.0 to 1.0) for regions with no data. Set to 0.0 to hide them.
     style : str, optional
-        3D-looking ('default', 'matte', 'glossy', 'sculpted', 'soft') or 2D-looking style
-        ('flat', 'toon', 'sketch'). The 2D-looking ones have an `outline` by default. The dots
-        and lines of a 'sketch' are drawn for the camera angle of each view, so they do not
-        follow when the brain is rotated.
+        3D-looking ('default', 'matte', 'sculpted', 'soft') or 2D-looking style ('flat', 'toon').
+        The 2D-looking ones have an `outline` by default.
     bmesh : pyvista.PolyData or dict, optional
         Configure background context brain mesh. Accepts a string
-        (e.g., 'midthickness', 'white', 'swm', etc), single PolyData (used for both hemispheres)
+        (e.g., 'midthickness', 'white', 'swm', etc; 'midthickness_cb' etc. add the cerebellum
+        and brainstem), single PolyData (used for both hemispheres)
         or a dict with 'L'/'R' keys. Default is 'midthickness'.
     bmesh_alpha : float, optional
         Opacity of the context brain mesh. Default is 0.15.
@@ -1010,7 +1182,7 @@ def plot_tracts(data=None, atlas=None, custom_atlas_path=None, ax=None, cbar_kwa
         If provided, saves the final figure to this path (e.g., 'figure.png').
     outline : bool or dict, optional
         Draw an outline around the tracts. By default it is drawn for the 2D-looking
-        styles ('flat', 'toon' and 'sketch') and left out for the others. Use True or False to choose,
+        styles ('flat' and 'toon') and left out for the others. Use True or False to choose,
         or a dict to change its look, e.g. ``{'color': 'gray', 'line_width': 1.0}`` (width in mm,
         default is black and 0.35). To leave room for it, only up to every 5th streamline is
         shown, as a thicker tube. The size of a bundle then does not tell its number of
@@ -1019,6 +1191,22 @@ def plot_tracts(data=None, atlas=None, custom_atlas_path=None, ax=None, cbar_kwa
     bmesh_style : {'default', 'glass'}, optional
         Look of the context brain. 'default' has the same transparency everywhere, 'glass' is clear
         in the middle and darker towards the edges, so it covers less of the data.
+    labels : bool, str, list, numpy.ndarray or dict, optional
+        Write tract names on the figure. Default None (no labels). True labels every tract that
+        shows in a view; a name, a list of names or a bool array (one value per tract, in the order
+        of `yabplot.get_atlas_regions`) labels those; a dict ``{name: text}`` labels those with your
+        own text. A label goes on each view where its tract is visible. Transparent tracts (`alpha`
+        or `nan_alpha` below 1) get no label. With display_type='interactive', a click on a tract
+        shows its name (and value) instead.
+    label_style : {'callouts', 'names', 'numbers'}, optional
+        'callouts' (default): the names beside the brain, each with a line to its tract. In a figure
+        yabplot makes, the views get wider to make room. 'names': the names on the tracts; a name
+        that would cover another is left out. 'numbers': a number on each tract (its place in
+        `yabplot.get_atlas_regions`, from 1) and a key below the figure.
+    label_kwargs : dict, optional
+        Look of the labels: 'fontsize' (in points, default 5), 'color' (of the text, default black),
+        'halo' (outline around the text, default white, None for none), 'line_color' and
+        'line_width' (of the callout lines, default '#333333' and 0.4).
 
     Returns
     -------
@@ -1055,7 +1243,7 @@ def plot_tracts(data=None, atlas=None, custom_atlas_path=None, ax=None, cbar_kwa
             vmax = vminmax[1] if vminmax[1] is not None else (np.max(valid_vals) if len(valid_vals) else 1)
         else:
             vmin, vmax = 0, 1
-        c_vlim = [vmin, vmax]
+        c_vlim = list(widen_equal_limits(vmin, vmax))
     # categorical/orientation mode
     else:
         colors = generate_distinct_colors(len(tract_names), seed=42)
@@ -1067,13 +1255,15 @@ def plot_tracts(data=None, atlas=None, custom_atlas_path=None, ax=None, cbar_kwa
 
     # setup plotter
     sel_views = get_view_configs(views)
-    ax, display_type, figsize = prepare_plotter(ax, display_type, sel_views, layout, figsize)
+    region_labels = start_labels(labels, tract_names, label_style, label_kwargs,
+                                 values=d_data if data is not None else None)
+    ax, display_type, figsize = prepare_plotter(ax, display_type, sel_views, layout, figsize,
+                                                label_view_width(region_labels), cbar)
 
     needs_bottom = (data is not None and not orientation_coloring)
     plotter, ncols, nrows = setup_plotter(sel_views, layout, figsize, display_type,
-                                           needs_bottom_row=needs_bottom)
+                                           needs_bottom_row=needs_bottom, cbar=cbar)
     plotter.enable_depth_peeling(number_of_peels=10)
-    plotter.enable_anti_aliasing('msaa') # smooth lines
     shading_params = get_shading_preset(style)
     outline_kwargs = get_outline_kwargs(outline, style, line_width=0.35)
     scalar_bar_mapper = None
@@ -1081,6 +1271,11 @@ def plot_tracts(data=None, atlas=None, custom_atlas_path=None, ax=None, cbar_kwa
     # pre-calculate side tokens for all tracts to avoid regex in loops
 
     side_info = {n: _get_side_tokens(n) for n in tract_names}
+    # the tubes of each tract and their outline, with `outline`
+    tubes = {}
+    # one copy of each tract and one actor, shown in every view (see add_mesh_once)
+    tract_meshes = {}
+    actors = shared_actors(display_type)
 
     # plotting
     for i, (view_name, cfg) in enumerate(sel_views.items()):
@@ -1088,9 +1283,6 @@ def plot_tracts(data=None, atlas=None, custom_atlas_path=None, ax=None, cbar_kwa
 
         # add context (passed shading params to context mesh)
         add_context_to_view(plotter, ctx_meshes, cfg['side'], bmesh_alpha, bmesh_color, bmesh_style, **shading_params)
-
-        if style == 'sketch':
-            add_context_drawing_to_view(plotter, ctx_meshes, cfg)
 
         # add tracts
         for name in tract_names:
@@ -1125,7 +1317,9 @@ def plot_tracts(data=None, atlas=None, custom_atlas_path=None, ax=None, cbar_kwa
             base_mesh = _retrieve_static_mesh('tracts', fpath)
             if base_mesh is None: continue
 
-            pv_mesh = base_mesh.copy(deep=False)
+            if name not in tract_meshes:
+                tract_meshes[name] = base_mesh.copy(deep=False)
+            pv_mesh = tract_meshes[name]
             # start with style presets, then override with tract_kwargs and dynamic props
             props = shading_params.copy()
             props.update(tract_kwargs)
@@ -1164,17 +1358,23 @@ def plot_tracts(data=None, atlas=None, custom_atlas_path=None, ax=None, cbar_kwa
                     'color': color, 'opacity': alpha
                 })
 
-            # fewer but thicker streamlines, so that there is room for the outline
+            # fewer but thicker streamlines, so that there is room for the outline (made once, for
+            # all views)
             if outline_kwargs:
-                step = int(np.clip(pv_mesh.n_lines // 20, 1, 5))
-                pv_mesh = pv_mesh.remove_cells(np.arange(pv_mesh.n_cells) % step != 0)
-                pv_mesh = pv_mesh.tube(radius=0.4, n_sides=6)
-                # an outline would shine through transparent tracts
-                if props['opacity'] == 1:
-                    add_outline_to_view(plotter, pv_mesh, depth_offset=800, **outline_kwargs)
+                if name not in tubes:
+                    step = int(np.clip(pv_mesh.n_lines // 20, 1, 5))
+                    tube = pv_mesh.remove_cells(np.arange(pv_mesh.n_cells) % step != 0)
+                    tube = tube.tube(radius=0.4, n_sides=6)
+                    # an outline would shine through transparent tracts
+                    shell = make_outline_mesh(tube, outline_kwargs['line_width']) if props['opacity'] == 1 else None
+                    tubes[name] = (tube, shell)
+                pv_mesh, shell = tubes[name]
+                if shell is not None:
+                    add_outline_to_view(plotter, pv_mesh, depth_offset=800, shell=shell, **outline_kwargs)
 
-            actor = plotter.add_mesh(pv_mesh, **props)
-            add_shader(actor, style)
+            actor = add_mesh_once(plotter, actors, pv_mesh, style, **props)
+            if region_labels and props['opacity'] == 1:
+                add_label_mesh(region_labels, plotter.renderer, pv_mesh, region=name, line_width=3)
 
             if data is not None and not orientation_coloring and scalar_bar_mapper is None and 'scalars' in props:
                 scalar_bar_mapper = actor.mapper
@@ -1185,13 +1385,11 @@ def plot_tracts(data=None, atlas=None, custom_atlas_path=None, ax=None, cbar_kwa
     # colorbar
     cbar_info = []
     if needs_bottom and scalar_bar_mapper:
-        if display_type != 'matplotlib':
-            add_colorbars(plotter, [scalar_bar_mapper], [''], nrows, figsize)
-        else:
-            cbar_info.append({'cmap': cmap, 'vminmax': c_vlim})
+        cbar_info.append({'mapper': scalar_bar_mapper, 'cmap': cmap, 'vminmax': c_vlim})
 
     # finalize
-    ret_val = finalize_plot(plotter, export_path, display_type, ax=ax, cbar_info=cbar_info, cbar_kwargs=cbar_kwargs)
+    ret_val = finalize_plot(plotter, export_path, display_type, ax=ax, cbar=cbar,
+                            cbar_info=cbar_info, cbar_kwargs=cbar_kwargs, labels=region_labels)
 
     if display_type != 'interactive':
         del plotter
@@ -1209,11 +1407,12 @@ def _extract_centroids(category, atlas, custom_atlas_path, bmesh_type):
     if category == 'subcortical':
         atlas_dir = _resolve_resource_path(atlas, 'subcortical', custom_path=custom_atlas_path)
         file_map = _find_subcortical_files(atlas_dir)
-        region_names = sorted(list(file_map.keys()))
+        # same order as get_atlas_regions and plot_subcortical, so matrix rows land on the right nodes
+        region_names = get_atlas_regions(atlas, 'subcortical', custom_atlas_path)
 
-        # generate fallback distinct colors for subcortical regions
+        # generate fallback distinct colors for subcortical regions (keyed by sorted name, so they stay stable)
         gen_colors = generate_distinct_colors(len(region_names), seed=42)
-        atlas_colors = {n: c for n, c in zip(region_names, gen_colors)}
+        atlas_colors = {n: c for n, c in zip(sorted(region_names), gen_colors)}
 
         # calculate center of mass for each 3d volumetric mesh
         for name, fpath in file_map.items():
@@ -1244,9 +1443,10 @@ def _extract_centroids(category, atlas, custom_atlas_path, bmesh_type):
         rh_v, _ = load_gii(rh_path)
         all_verts = np.vstack((lh_v, rh_v))
 
-        # compute the mean coordinate (centroid) of all vertices belonging to each region
-        for rid, rname in true_lut.items():
-            if rname.lower() == 'unknown': continue
+        # compute the mean coordinate (centroid) of all vertices belonging to each region,
+        # in ID order like get_atlas_regions, so matrix rows land on the right nodes
+        for rid, rname in sorted(true_lut.items()):
+            if rid == 0: continue   # the background, as in parse_lut
 
             mask = (labels == rid)
             if np.any(mask):
@@ -1387,14 +1587,16 @@ def _build_edges(mat, actual_thresh, directed, centroids, region_names, edge_cur
     return edges_poly.tube(scalars='TubeRadius', absolute=True), np.nanmin(all_scalars), np.nanmax(all_scalars)
 
 
-def plot_connectome(matrix=None, atlas=None, custom_atlas_path=None, ax=None, cbar_kwargs=None, views=None, layout=None,
+def plot_connectome(matrix=None, atlas=None, custom_atlas_path=None,
+                    ax=None, cbar=True, cbar_kwargs=None, views=None, layout=None,
                     figsize=None, node_color='strength', node_size='strength', node_cmap='binary',
                     node_vminmax=[None, None], edge_threshold='95%', edge_thickness='weight',
                     edge_scaling=1.0, edge_cmap='coolwarm', edge_color=None, edge_alpha=1.0,
                     edge_vminmax=[None, None], edge_curve=0.1, directed=False,
                     style='default', bmesh_type='midthickness', bmesh_alpha=0.15,
                     bmesh_color='lightgray', zoom=1.2, display_type='matplotlib', export_path=None,
-                    outline=None, bmesh_style='default'):
+                    outline=None, bmesh_style='default', labels=None, label_style='callouts', label_kwargs=None,
+                    category=None):
     """
     visualizes an n x n connectivity matrix as a 3d network in the brain.
 
@@ -1410,6 +1612,14 @@ def plot_connectome(matrix=None, atlas=None, custom_atlas_path=None, ax=None, cb
         name of the atlas mapping the regions (e.g., 'aparc', 'aseg').
     custom_atlas_path : str, optional
         path to custom atlas files if bypassing the built-in registry.
+    ax : matplotlib.axes.Axes, optional
+        Matplotlib axis to render into if display_type is 'matplotlib'.
+    cbar : bool or 'hidden', optional
+        Whether to draw the colorbars. False leaves them out. 'hidden' leaves their room empty, so
+        the brain has the same size and place as in a plot with colorbars, e.g. to line up brains
+        that share one colorbar. Default is True.
+    cbar_kwargs : dict, optional
+        Arguments passed to the colorbar (`matplotlib.pyplot.colorbar`).
     views : list of str, optional
         list of views to render (e.g., ['left_lateral', 'superior']).
     layout : tuple, optional
@@ -1448,12 +1658,11 @@ def plot_connectome(matrix=None, atlas=None, custom_atlas_path=None, ax=None, cb
     directed : bool, optional
         if true, renders asymmetrical connections (full matrix instead of upper triangle).
     style : str, optional
-        3D-looking ('default', 'matte', 'glossy', 'sculpted', 'soft') or 2D-looking style
-        ('flat', 'toon', 'sketch'). The 2D-looking ones have an `outline` by default. The dots
-        and lines of a 'sketch' are drawn for the camera angle of each view, so they do not
-        follow when the brain is rotated.
+        3D-looking ('default', 'matte', 'sculpted', 'soft') or 2D-looking style ('flat', 'toon').
+        The 2D-looking ones have an `outline` by default.
     bmesh_type : str, optional
-        surface to render as context (e.g., 'midthickness'). default is 'midthickness'.
+        surface to render as context (e.g., 'midthickness', or 'midthickness_cb' with the
+        cerebellum and brainstem). default is 'midthickness'. Nodes are placed on the cortex.
     bmesh_alpha : float, optional
         Opacity of the context brain mesh. Default is 0.15.
     bmesh_color : str, optional
@@ -1469,12 +1678,31 @@ def plot_connectome(matrix=None, atlas=None, custom_atlas_path=None, ax=None, cb
         path to save the exported image.
     outline : bool or dict, optional
         Draw an outline around the nodes. By default it is drawn for the 2D-looking
-        styles ('flat', 'toon' and 'sketch') and left out for the others. Use True or False to choose,
+        styles ('flat' and 'toon') and left out for the others. Use True or False to choose,
         or a dict to change its look, e.g. ``{'color': 'gray', 'line_width': 1.0}`` (width in mm,
         default is black and 0.4).
     bmesh_style : {'default', 'glass'}, optional
         Look of the context brain. 'default' has the same transparency everywhere, 'glass' is clear
         in the middle and darker towards the edges, so it covers less of the data.
+    labels : bool, str, list, numpy.ndarray or dict, optional
+        Write node (region) names on the figure. Default None (no labels). True labels every node
+        that shows in a view; a name, a list of names or a bool array (one value per node, in the
+        order of the matrix rows) labels those; a dict ``{name: text}`` labels those with your own
+        text. A label goes on each view where its node is visible. Nodes of size 0 get no label.
+        With many nodes, pass a list of the ones to name. With display_type='interactive', a click
+        on a node shows its name (and value) instead.
+    label_style : {'callouts', 'names', 'numbers'}, optional
+        'callouts' (default): the names beside the brain, each with a line to its node. In a figure
+        yabplot makes, the views get wider to make room. 'names': the names on the nodes (beside
+        them); a name that would cover another is left out. 'numbers': a number on each node (its
+        place in the matrix rows, from 1) and a key below the figure.
+    label_kwargs : dict, optional
+        Look of the labels: 'fontsize' (in points, default 5), 'color' (of the text, default black),
+        'halo' (outline around the text, default white, None for none), 'line_color' and
+        'line_width' (of the callout lines, default '#333333' and 0.4).
+    category : str or None, optional
+        Which kind of atlas `atlas` is, 'cortical' or 'subcortical'. Only needed for names that
+        are both, like 'aal3' (cortical unless given). Found from the files for `custom_atlas_path`.
 
     returns
     -------
@@ -1488,25 +1716,26 @@ def plot_connectome(matrix=None, atlas=None, custom_atlas_path=None, ax=None, cb
 
     # detect atlas category and validate inputs
     bmesh_type = bmesh_type or 'midthickness'
-    category = None
-    if custom_atlas_path:
-        files = os.listdir(custom_atlas_path)
+    if category not in (None, 'cortical', 'subcortical'):
+        raise ValueError("category must be 'cortical' or 'subcortical'.")
+    found = []
+    if custom_atlas_path and category is None:
+        # the files can also be a folder down, as for the other plots
+        files = [f for _, _, names in os.walk(custom_atlas_path) for f in names]
         if any(f.endswith('.csv') for f in files): category = 'cortical'
         elif any(f.endswith('.vtk') or f.endswith('.gii') for f in files): category = 'subcortical'
         else: raise ValueError("could not detect atlas type in custom path.")
-    else:
+    elif not custom_atlas_path:
         atlas = atlas or 'aparc'
         resources = get_available_resources()
-        if atlas in resources.get('cortical', []): category = 'cortical'
-        elif atlas in resources.get('subcortical', []): category = 'subcortical'
-        else: raise ValueError(f"atlas '{atlas}' not found in registry.")
+        found = [c for c in ('cortical', 'subcortical') if atlas in resources.get(c, [])]
+        if not found: raise ValueError(f"atlas '{atlas}' not found in registry.")
+        if category is not None and category not in found:
+            raise ValueError(f"atlas '{atlas}' is not a {category} atlas.")
+        category = category or found[0]
 
-    # load visual context brain securely
-    bmesh = {}
-    if bmesh_type:
-        b_lh_path, b_rh_path = get_surface_paths(bmesh_type, 'bmesh')
-        bmesh['L'] = load_gii2pv(b_lh_path)
-        bmesh['R'] = load_gii2pv(b_rh_path)
+    # load visual context brain
+    bmesh = load_bmesh(bmesh_type) if bmesh_type else {}
 
     # compute spatial centers
     centroids, region_names, atlas_colors = _extract_centroids(category, atlas, custom_atlas_path, bmesh_type)
@@ -1520,12 +1749,16 @@ def plot_connectome(matrix=None, atlas=None, custom_atlas_path=None, ax=None, cb
             mat = np.array(matrix, dtype=float)
 
         if mat.shape != (n_nodes, n_nodes):
-            raise ValueError(f"matrix shape {mat.shape} does not match atlas regions ({n_nodes}).")
+            other = [c for c in found if c != category]
+            hint = f" '{atlas}' is also a {other[0]} atlas: pass category='{other[0]}'." if other else ""
+            raise ValueError(f"matrix shape {mat.shape} does not match atlas regions ({n_nodes}).{hint}")
 
         if isinstance(edge_threshold, str) and edge_threshold.endswith('%'):
             perc = float(edge_threshold.strip('%'))
-            upper_tri = np.abs(mat[np.triu_indices_from(mat, k=1)])
-            valid_edges = upper_tri[~np.isnan(upper_tri)]
+            # the percentile of the edges that can be drawn: both directions when directed
+            edges = mat[~np.eye(n_nodes, dtype=bool)] if directed else mat[np.triu_indices_from(mat, k=1)]
+            edges = np.abs(edges)
+            valid_edges = edges[~np.isnan(edges)]
             actual_thresh = np.percentile(valid_edges, perc) if len(valid_edges) > 0 else 0
         else:
             actual_thresh = float(edge_threshold)
@@ -1536,7 +1769,7 @@ def plot_connectome(matrix=None, atlas=None, custom_atlas_path=None, ax=None, cb
     node_cloud = pv.PolyData(np.array([centroids[n] for n in region_names]))
 
     # parse node sizes (constant, 'strength', or custom data array)
-    raw_sizes, is_size_mapped, size_name = _parse_node_metrics(node_size, mat, actual_thresh, directed, n_nodes, region_names)
+    raw_sizes, is_size_mapped, _ = _parse_node_metrics(node_size, mat, actual_thresh, directed, n_nodes, region_names)
     if is_size_mapped:
         s_min, s_max = np.nanmin(raw_sizes), np.nanmax(raw_sizes)
         # scale radii between 0 and 4 based on the data
@@ -1548,9 +1781,9 @@ def plot_connectome(matrix=None, atlas=None, custom_atlas_path=None, ax=None, cb
     is_node_mapped, color_name = False, None
     n_vmin, n_vmax = None, None
 
-    if matrix is None:
+    # without a matrix there is no strength to color by: the atlas colors, unless others are given
+    if matrix is None and isinstance(node_color, str) and node_color == 'strength':
         node_color = 'atlas'
-        node_size = 2.0
 
     if isinstance(node_color, str) and node_color == 'atlas':
         # use default atlas categorical colors
@@ -1581,7 +1814,7 @@ def plot_connectome(matrix=None, atlas=None, custom_atlas_path=None, ax=None, cb
 
         n_vmin = node_vminmax[0] if node_vminmax[0] is not None else np.nanmin(raw_colors)
         n_vmax = node_vminmax[1] if node_vminmax[1] is not None else np.nanmax(raw_colors)
-        if n_vmin == n_vmax: n_vmin, n_vmax = n_vmin - 0.1, n_vmax + 0.1
+        n_vmin, n_vmax = widen_equal_limits(n_vmin, n_vmax)
 
     nodes_mesh = node_cloud.glyph(
         scale='Radius', geom=pv.Sphere(radius=1.0, theta_resolution=16, phi_resolution=16), orient=False
@@ -1597,32 +1830,36 @@ def plot_connectome(matrix=None, atlas=None, custom_atlas_path=None, ax=None, cb
         if e_vmin is not None:
             e_vmin = edge_vminmax[0] if edge_vminmax[0] is not None else e_vmin
             e_vmax = edge_vminmax[1] if edge_vminmax[1] is not None else e_vmax
-            if e_vmin == e_vmax: e_vmin, e_vmax = e_vmin - 0.1, e_vmax + 0.1
+            e_vmin, e_vmax = widen_equal_limits(e_vmin, e_vmax)
 
     # scene layout configuration
     sel_views = get_view_configs(views)
-    ax, display_type, figsize = prepare_plotter(ax, display_type, sel_views, layout, figsize)
+    region_labels = start_labels(labels, region_names, label_style, label_kwargs)
+    ax, display_type, figsize = prepare_plotter(ax, display_type, sel_views, layout, figsize,
+                                                label_view_width(region_labels), cbar)
 
     is_edge_mapped = (merged_edges is not None) and (edge_color is None)
-    edge_metric_name = "data" if edge_thickness == 'weight' else None
-    needs_bottom = is_node_mapped or is_edge_mapped or size_name or edge_metric_name
+    # node sizes and edge widths get no colorbar
+    needs_bottom = is_node_mapped or is_edge_mapped
 
-    plotter, ncols, nrows = setup_plotter(sel_views, layout, figsize, display_type, needs_bottom_row=needs_bottom)
+    plotter, ncols, nrows = setup_plotter(sel_views, layout, figsize, display_type,
+                                          needs_bottom_row=needs_bottom, cbar=cbar)
     shading_params = get_shading_preset(style)
     outline_kwargs = get_outline_kwargs(outline, style, line_width=0.4)
     node_mapper, edge_mapper = None, None
+
+    # one sphere per node for the labels, the names go beside the nodes
+    if region_labels:
+        region_labels['beside'] = True
+        node_spheres = {n: pv.Sphere(radius=r, center=c, theta_resolution=12, phi_resolution=12)
+                        for n, c, r in zip(region_names, node_cloud.points, node_cloud['Radius'])
+                        if r > 0 and not np.any(np.isnan(c))}
 
     # render loop over views
     for i, (view_name, cfg) in enumerate(sel_views.items()):
         plotter.subplot(i // ncols, i % ncols)
         add_context_to_view(plotter, bmesh, cfg['side'], bmesh_alpha, bmesh_color, bmesh_style, **shading_params)
 
-        if style == 'sketch':
-            add_context_drawing_to_view(plotter, bmesh, cfg)
-            add_drawing_to_view(plotter, nodes_mesh, cfg['pos'], line_width=0)
-            if merged_edges is not None and outline_kwargs:
-                add_outline_to_view(plotter, merged_edges, depth_offset=200, **{
-                    **outline_kwargs, 'line_width': 0.08, 'opacity': 0.5 * edge_alpha})
         if outline_kwargs:
             add_outline_to_view(plotter, nodes_mesh, **outline_kwargs)
 
@@ -1633,6 +1870,9 @@ def plot_connectome(matrix=None, atlas=None, custom_atlas_path=None, ax=None, cb
 
         n_actor = plotter.add_mesh(nodes_mesh, **node_props)
         add_shader(n_actor, style)
+        if region_labels:
+            for n, sphere in node_spheres.items():
+                add_label_mesh(region_labels, plotter.renderer, sphere, region=n)
         if not rgb_mode and node_mapper is None: node_mapper = n_actor.mapper
 
         # render edges
@@ -1658,26 +1898,26 @@ def plot_connectome(matrix=None, atlas=None, custom_atlas_path=None, ax=None, cb
         edge_title = "edge weights" if is_edge_mapped else "edges"
         node_title = f"node {color_name}" if is_node_mapped and color_name else "nodes"
 
-        if display_type != 'matplotlib':
-            add_colorbars(plotter=plotter, mappers=[edge_mapper, node_mapper],
-                          titles=[edge_title, node_title], nrows=nrows, figsize=figsize)
-        else:
-            if edge_mapper is not None:
-                cbar_info.append({'cmap': edge_cmap, 'vminmax': [e_vmin, e_vmax], 'title': edge_title})
-            if node_mapper is not None:
-                cbar_info.append({'cmap': node_cmap, 'vminmax': [n_vmin, n_vmax], 'title': node_title})
+        if edge_mapper is not None:
+            cbar_info.append({'mapper': edge_mapper, 'cmap': edge_cmap, 'vminmax': [e_vmin, e_vmax],
+                              'title': edge_title})
+        if node_mapper is not None:
+            cbar_info.append({'mapper': node_mapper, 'cmap': node_cmap, 'vminmax': [n_vmin, n_vmax],
+                              'title': node_title})
 
-    return finalize_plot(plotter, export_path=export_path, display_type=display_type, ax=ax, cbar_info=cbar_info, cbar_kwargs=cbar_kwargs)
+    return finalize_plot(plotter, export_path=export_path, display_type=display_type, ax=ax,
+                         cbar=cbar, cbar_info=cbar_info, cbar_kwargs=cbar_kwargs, labels=region_labels)
 
 
 ### PLOT FOR VOXEL-WISE DATA ###
 
-def plot_voxelwise(nii_path, threshold='95%', n_levels=20, ax=None, cbar_kwargs=None, 
+def plot_voxelwise(nii_path, threshold='95%', n_levels=20, ax=None, cbar=True, cbar_kwargs=None, 
                    views=None, layout=None, figsize=None, cmap='coolwarm', 
                    vminmax=[None, None], blur_sigma=0.0, smooth_i=0, smooth_f=0.0,
                    style='default', bmesh='midthickness', bmesh_alpha=0.15, 
                    bmesh_color='lightgray', ignore_bmesh=True, zoom=1.2, 
-                   display_type='matplotlib', export_path=None, outline=None, bmesh_style='default'):
+                   display_type='matplotlib', export_path=None, outline=None, bmesh_style='default',
+                   labels=None, label_style='callouts', label_kwargs=None, min_cluster_size=20):
     """
     Visualize 3D voxelwise data from a NIfTI file by extracting it as surface meshes.
 
@@ -1697,8 +1937,12 @@ def plot_voxelwise(nii_path, threshold='95%', n_levels=20, ax=None, cbar_kwargs=
         of the internal intensity gradient. Default is 20.
     ax : matplotlib.axes.Axes, optional
         Matplotlib axis to render into if display_type is 'matplotlib'.
+    cbar : bool or 'hidden', optional
+        Whether to draw the colorbar. False leaves it out. 'hidden' leaves its room empty, so the
+        brain has the same size and place as in a plot with a colorbar, e.g. to line up brains that
+        share one colorbar. Default is True.
     cbar_kwargs : dict, optional
-        Arguments passed to the colorbar.
+        Arguments passed to the colorbar (`matplotlib.pyplot.colorbar`).
     views : list of str, optional
         Views to display (e.g. 'left_lateral', 'superior'). Defaults to all views.
     layout : tuple (rows, cols), optional
@@ -1716,15 +1960,14 @@ def plot_voxelwise(nii_path, threshold='95%', n_levels=20, ax=None, cbar_kwargs=
     smooth_f : float, optional
         Relaxation factor for mesh smoothing.
     style : str, optional
-        3D-looking ('default', 'matte', 'glossy', 'sculpted', 'soft') or 2D-looking style
-        ('flat', 'toon', 'sketch'). The 2D-looking ones have an `outline` by default. The dots
-        and lines of a 'sketch' are drawn for the camera angle of each view, so they do not
-        follow when the brain is rotated. The data itself always keeps its exact colors, so the
-        style only changes the context brain and the lines that are drawn on the data.
+        3D-looking ('default', 'matte', 'sculpted', 'soft') or 2D-looking style ('flat', 'toon').
+        The 2D-looking ones have an `outline` by default. The data itself always keeps its exact
+        colors, so the style only changes the context brain and the lines that are drawn on the data.
     bmesh : str, dict, or pyvista.PolyData, optional
         Background context brain mesh. Accepts the name of a built-in mesh
-        (e.g. 'midthickness', 'pial'; see `get_available_resources('bmesh')`),
-        a single PolyData, a dict with 'L'/'R' keys, or None to hide it.
+        (e.g. 'midthickness', 'pial', or 'pial_cb' with the cerebellum and brainstem; see
+        `get_available_resources('bmesh')`), a single PolyData, a dict with 'L'/'R' keys, or
+        None to hide it.
         The built-in meshes are in MNI152NLin6Asym space (see Notes).
         Default is 'midthickness'.
     bmesh_alpha : float, optional
@@ -1743,12 +1986,30 @@ def plot_voxelwise(nii_path, threshold='95%', n_levels=20, ax=None, cbar_kwargs=
     outline : bool or dict, optional
         Draw an outline around the clusters, and thinner lines inside of them at every few
         levels, like in a contour map. By default it is drawn for the 2D-looking
-        styles ('flat', 'toon' and 'sketch') and left out for the others. Use True or False to choose,
+        styles ('flat' and 'toon') and left out for the others. Use True or False to choose,
         or a dict to change its look, e.g. ``{'color': 'gray', 'line_width': 1.0}`` (width in mm,
         default is black and 0.6).
     bmesh_style : {'default', 'glass'}, optional
         Look of the context brain. 'default' has the same transparency everywhere, 'glass' is clear
         in the middle and darker towards the edges, so it covers less of the data.
+    labels : bool, list or dict, optional
+        Label the clusters: groups of touching voxels beyond the threshold (positive and negative
+        apart), numbered by size from the biggest. Default None (no labels). True writes the
+        coordinate of each cluster's peak (x, y, z in mm, in the space of the image); a list gives
+        your own text, biggest cluster first; a dict ``{number: text}`` names the clusters in it. A
+        label goes on each view where its cluster is visible. With display_type='interactive', a
+        click on a cluster shows its number, peak coordinate and peak value instead.
+    label_style : {'callouts', 'names', 'numbers'}, optional
+        'callouts' (default): the texts beside the brain, each with a line to its cluster. In a
+        figure yabplot makes, the views get wider to make room. 'names': the texts on the clusters;
+        one that would cover another is left out. 'numbers': the cluster number on each cluster and
+        a key below the figure.
+    label_kwargs : dict, optional
+        Look of the labels: 'fontsize' (in points, default 5), 'color' (of the text, default black),
+        'halo' (outline around the text, default white, None for none), 'line_color' and
+        'line_width' (of the callout lines, default '#333333' and 0.4).
+    min_cluster_size : int, optional
+        Clusters with fewer voxels get no label. Default is 20.
 
     Returns
     -------
@@ -1839,13 +2100,36 @@ def plot_voxelwise(nii_path, threshold='95%', n_levels=20, ax=None, cbar_kwargs=
     if not shell_meshes:
         raise ValueError("Extracted mesh has no vertices. Adjust threshold or blur_sigma.")
 
+    # clusters for the labels: their outer surface, and their peak
+    region_labels = None
+    if not labels_off(labels):
+        clusters = _voxel_clusters(data, data_to_contour, actual_threshold, img.affine, min_cluster_size)
+        peaks = ['({:.0f}, {:.0f}, {:.0f})'.format(*c['peak_mm']) for c in clusters]
+        # the name, shown on a click, has the number and the peak; the text is what is written
+        names = [f'cluster {i + 1} {p}' for i, p in enumerate(peaks)]
+        if isinstance(labels, dict):
+            unknown = [k for k in labels if not 1 <= int(k) <= len(names)]
+            if unknown:
+                warnings.warn(f"labels: there are {len(names)} clusters, ignoring {unknown}")
+            texts = {names[int(k) - 1]: str(t) for k, t in labels.items() if 1 <= int(k) <= len(names)}
+        elif isinstance(labels, (bool, np.bool_)):
+            texts = dict(zip(names, peaks))
+        elif isinstance(labels, (list, tuple, np.ndarray)) and np.asarray(labels).dtype != bool:
+            texts = dict(zip(names, map(str, labels)))
+        else:
+            raise ValueError("labels in plot_voxelwise must be True, a list of texts or a dict "
+                             "{cluster number: text}.")
+        region_labels = start_labels(texts, names, label_style, label_kwargs,
+                                     values={n: c['peak_value'] for n, c in zip(names, clusters)})
+        cluster_meshes = dict(zip(names, (c['surface'] for c in clusters)))
+
     # plotter setup
     sel_views = get_view_configs(views)
-    ax, display_type, figsize = prepare_plotter(ax, display_type, sel_views, layout, figsize)
+    ax, display_type, figsize = prepare_plotter(ax, display_type, sel_views, layout, figsize,
+                                                label_view_width(region_labels), cbar)
 
-    plotter, ncols, nrows = setup_plotter(sel_views, layout, figsize, display_type, needs_bottom_row=True)
+    plotter, ncols, nrows = setup_plotter(sel_views, layout, figsize, display_type, cbar=cbar)
     plotter.enable_depth_peeling(number_of_peels=20)
-    plotter.enable_anti_aliasing('msaa')
     shading_params = get_shading_preset(style)
     outline_kwargs = get_outline_kwargs(outline, style)
     scalar_bar_mapper = None
@@ -1857,6 +2141,8 @@ def plot_voxelwise(nii_path, threshold='95%', n_levels=20, ax=None, cbar_kwargs=
 
     # load context brain mesh
     ctx_meshes = load_bmesh(bmesh)
+    # each shell for the side of a view, and its outline
+    side_shells = {}
 
     # rendering loop
     for i, (view_name, cfg) in enumerate(sel_views.items()):
@@ -1865,7 +2151,7 @@ def plot_voxelwise(nii_path, threshold='95%', n_levels=20, ax=None, cbar_kwargs=
         # base depth offset: push entire voxel group relative to brain
         voxel_group_base = -20000.0 if ignore_bmesh else 20000.0
         # the outlines go between the shells, so only the adding order should matter
-        if outline_kwargs or style == 'sketch': voxel_group_base *= 5
+        if outline_kwargs: voxel_group_base *= 5
 
         def set_depth_offset(actor, offset):
             actor.mapper.SetResolveCoincidentTopologyToPolygonOffset()
@@ -1877,12 +2163,18 @@ def plot_voxelwise(nii_path, threshold='95%', n_levels=20, ax=None, cbar_kwargs=
             nonlocal scalar_bar_mapper
             sorted_shells = sorted(shell_meshes, key=lambda x: abs(x[1]))
             for s_idx, (mesh, val) in enumerate(sorted_shells):
-                # hemisphere filtering
-                m_plot = mesh
-                if cfg['side'] == 'L':
-                    m_plot = mesh.clip(normal='x', origin=(0,0,0), invert=True)
-                elif cfg['side'] == 'R':
-                    m_plot = mesh.clip(normal='x', origin=(0,0,0), invert=False)
+                # hemisphere filtering, and the outline of the shell (both made once per side)
+                if (s_idx, cfg['side']) not in side_shells:
+                    m_plot = mesh
+                    if cfg['side'] == 'L':
+                        m_plot = mesh.clip(normal='x', origin=(0,0,0), invert=True)
+                    elif cfg['side'] == 'R':
+                        m_plot = mesh.clip(normal='x', origin=(0,0,0), invert=False)
+                    line = None
+                    if outline_kwargs and val in line_levels and m_plot.n_points > 0:
+                        line = make_outline_mesh(m_plot, outline_kwargs['line_width'] * line_levels[val])
+                    side_shells[s_idx, cfg['side']] = (m_plot, line)
+                m_plot, line = side_shells[s_idx, cfg['side']]
 
                 if m_plot.n_points == 0: continue
 
@@ -1890,9 +2182,8 @@ def plot_voxelwise(nii_path, threshold='95%', n_levels=20, ax=None, cbar_kwargs=
                 local_priority = voxel_group_base - (100.0 * (s_idx + 1))
 
                 # added before its shell, so that only the edge of the outline is left to see
-                if outline_kwargs and val in line_levels:
-                    line = add_outline_to_view(plotter, m_plot, culling=False, **{
-                        **outline_kwargs, 'line_width': outline_kwargs['line_width'] * line_levels[val]})
+                if line is not None:
+                    line = add_outline_to_view(plotter, m_plot, culling=False, shell=line, **outline_kwargs)
                     set_depth_offset(line, local_priority)
 
                 actor = plotter.add_mesh(
@@ -1919,21 +2210,50 @@ def plot_voxelwise(nii_path, threshold='95%', n_levels=20, ax=None, cbar_kwargs=
             add_voxel_data()
             add_brain()
 
-        # the drawn brain is seen over the voxels, so that they look to be inside of it
-        if style == 'sketch':
-            for line in add_context_drawing_to_view(plotter, ctx_meshes, cfg):
-                set_depth_offset(line, -np.abs(voxel_group_base))
+        if region_labels:
+            for name, c_mesh in cluster_meshes.items():
+                if cfg['side'] in ('L', 'R'):
+                    c_mesh = c_mesh.clip(normal='x', origin=(0, 0, 0), invert=(cfg['side'] == 'L'))
+                add_label_mesh(region_labels, plotter.renderer, c_mesh, region=name)
 
         set_camera(plotter, cfg, zoom=zoom)
         plotter.hide_axes()
 
     # colorbar setup
-    cbar_title = "voxel values"
     cbar_info = []
     if scalar_bar_mapper:
-        if display_type != 'matplotlib':
-            add_colorbars(plotter, [scalar_bar_mapper], [cbar_title], nrows, figsize)
-        else:
-            cbar_info.append({'cmap': cmap, 'vminmax': [vmin, vmax], 'title': cbar_title})
+        cbar_info.append({'mapper': scalar_bar_mapper, 'cmap': cmap, 'vminmax': [vmin, vmax],
+                          'title': "voxel values"})
 
-    return finalize_plot(plotter, export_path, display_type, ax=ax, cbar_info=cbar_info, cbar_kwargs=cbar_kwargs)
+    return finalize_plot(plotter, export_path, display_type, ax=ax, cbar=cbar, cbar_info=cbar_info,
+                         cbar_kwargs=cbar_kwargs, labels=region_labels)
+
+
+def _voxel_clusters(data, data_to_contour, threshold, affine, min_size):
+    """groups of touching voxels beyond the threshold (positive and negative apart), biggest
+    first: a list of dicts with their outer 'surface', 'peak_mm' and 'peak_value'."""
+    clusters = []
+    for sign in (1, -1):
+        found, _ = ndimage.label(sign * data >= threshold, structure=np.ones((3, 3, 3)))
+        for k, box in enumerate(ndimage.find_objects(found), start=1):
+            # one voxel of room around the cluster, so its surface is closed
+            box = tuple(slice(max(b.start - 1, 0), b.stop + 1) for b in box)
+            inside = found[box] == k
+            size = int(inside.sum())
+            if size < min_size:
+                continue
+            grid = pv.ImageData(dimensions=inside.shape, origin=[b.start for b in box])
+            grid.point_data['v'] = np.where(inside, sign * data_to_contour[box], 0.0).flatten(order='F')
+            surface = grid.contour(isosurfaces=[threshold], scalars='v')
+            if surface.n_points == 0:
+                continue
+            surface.transform(affine, inplace=True)
+            # the highest voxel; of several as high (e.g. a mask), the one nearest their middle
+            vals = np.where(inside, sign * data[box], -np.inf)
+            top = np.argwhere(vals == vals.max())
+            peak = top[np.argmin(np.linalg.norm(top - top.mean(axis=0), axis=1))]
+            peak_vox = peak + [b.start for b in box]
+            clusters.append({'size': size, 'surface': surface,
+                             'peak_mm': affine[:3, :3] @ peak_vox + affine[:3, 3],
+                             'peak_value': float(data[tuple(peak_vox)])})
+    return sorted(clusters, key=lambda c: -c['size'])

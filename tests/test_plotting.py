@@ -1,6 +1,7 @@
 import pytest
 import os
 import numpy as np
+import pandas as pd
 import nibabel as nib
 import matplotlib.pyplot as plt
 import yabplot as yab
@@ -43,9 +44,43 @@ def test_plotter_instantiation():
     plotter.show()
     plotter.close()
 
+def test_views():
+    """Verify that a single view name and a dict of cameras work, and unknown names raise."""
+    from yabplot.scene import get_view_configs
+    assert list(get_view_configs('superior')) == ['superior']
+    mine = get_view_configs({'oblique': {'pos': (-1, 1, 0.5), 'up': (0, 0, 1)}})
+    assert mine['oblique']['side'] == 'both'
+    with pytest.raises(ValueError, match="unknown views"):
+        get_view_configs(['left_lateral', 'lateral_left'])
+
+def test_shrink_screenshot():
+    """Verify that the shrink averages each channel and keeps the white under transparent pixels."""
+    from yabplot.scene import shrink_screenshot
+    img = np.full((4, 4, 4), 255, np.uint8)
+    img[..., 3] = 0
+    img[:2, :2] = [200, 0, 0, 255]
+    img[2:, 2:, 3] = [[255, 255], [0, 0]]
+    out = shrink_screenshot(img, 2)
+    assert out[0, 0].tolist() == [200, 0, 0, 255]
+    assert out[0, 1].tolist() == [255, 255, 255, 0]
+    assert out[1, 1].tolist() == [255, 255, 255, 128]
+
 def test_plot_cortical():
     """Smoke test: verify that plot_cortical renders with standard atlas and a named nan_color."""
     yab.plot_cortical(atlas='aparc', nan_color='lightgray', display_type='matplotlib')
+
+def test_plot_cortical_pandas():
+    """Verify that plot_cortical takes a pandas Series like a dict."""
+    import pandas as pd
+    yab.plot_cortical(data=pd.Series({'L_precuneus': 1.0}), atlas='aparc', views=['left_lateral'])
+
+def test_clear_cache_contacts():
+    """Verify that clear_cache also empties the outline contact cache."""
+    from yabplot.mesh import _CONTACT_CACHE
+    yab.plot_subcortical(atlas='aseg', style='toon', views=['left_lateral'])
+    assert len(_CONTACT_CACHE) > 0
+    yab.clear_cache()
+    assert len(_CONTACT_CACHE) == 0
 
 def test_plot_cortical_contours():
     """Verify that contours are drawn for the selected regions and a wrong-sized mask is rejected."""
@@ -59,14 +94,6 @@ def test_plot_cortical_contours():
 
     with pytest.raises(ValueError, match="mask length"):
         yab.plot_cortical(contours=np.array([True, False]), **kwargs)
-
-def test_plot_cortical_sketch():
-    """Verify that a sketch adds dots to the flat style."""
-    kwargs = dict(atlas='aparc', views=['left_lateral'], display_type='object')
-    flat = yab.plot_cortical(style='flat', **kwargs)
-    sketch = yab.plot_cortical(style='sketch', **kwargs)
-    assert len(sketch.renderers[0].actors) == len(flat.renderers[0].actors) + 1
-    for plotter in (flat, sketch): plotter.close()
 
 @pytest.mark.parametrize("plot, atlas", [(yab.plot_cortical, 'aparc'), (yab.plot_subcortical, 'aseg')])
 def test_outline(plot, atlas):
@@ -88,9 +115,9 @@ def test_make_outline_mesh():
     assert np.allclose(np.linalg.norm(outline.points, axis=1), 32, atol=0.1)
     assert np.allclose(np.linalg.norm(sphere.points, axis=1), 30, atol=0.1)
 
-@pytest.mark.parametrize("style, bmesh_style", [('sketch', 'default'), ('toon', 'glass'), ('soft', 'glass')])
+@pytest.mark.parametrize("style, bmesh_style", [('flat', 'default'), ('toon', 'glass'), ('soft', 'glass')])
 def test_styles_other_plots(synthetic_nifti, style, bmesh_style):
-    """Smoke test: verify that the drawn and shader styles work for the other plot types."""
+    """Smoke test: verify that the outlined and shader styles work for the other plot types."""
     kwargs = dict(style=style, bmesh_style=bmesh_style, views=['left_lateral', 'superior'])
     n = len(yab.get_atlas_regions('aparc', 'cortical'))
     matrix = np.random.rand(n, n)
@@ -120,13 +147,6 @@ def test_shaders(name):
     img = plotter.screenshot(return_img=True)
     plotter.close()
     assert len(np.unique(img.reshape(-1, 3), axis=0)) > 20
-
-def test_find_visible_points():
-    """Verify that only the points on the near side of a surface are visible."""
-    sphere = pv.Sphere(radius=30)
-    points = np.array([[30.0, 0, 0], [-30.0, 0, 0]])
-    visible = yab.mesh.find_visible_points(sphere, points, np.array([1.0, 0, 0]))
-    assert visible.tolist() == [True, False]
 
 def test_plot_subcortical():
     """Smoke test: verify that plot_subcortical renders with standard atlas."""
@@ -196,6 +216,37 @@ def test_plot_connectome():
     matrix = np.random.rand(n, n)
     yab.plot_connectome(matrix=matrix, atlas='aparc', edge_threshold=0.5, display_type='matplotlib')
 
+def test_connectome_subcortical_order():
+    """Verify that an array in get_atlas_regions order plots the same as the labelled DataFrame."""
+    regions = yab.get_atlas_regions('aseg', 'subcortical')
+    matrix = np.random.default_rng(0).random((len(regions), len(regions)))
+    images = [yab.plot_connectome(matrix=m, atlas='aseg', views=['superior'], display_type='object').screenshot()
+              for m in (matrix, pd.DataFrame(matrix, index=regions, columns=regions))]
+    assert np.array_equal(*images)
+
+def test_connectome_category():
+    """Verify that category picks the subcortical aal3, which is also a cortical atlas."""
+    n = len(yab.get_atlas_regions('aal3', 'subcortical'))
+    with pytest.raises(ValueError, match="category='subcortical'"):
+        yab.plot_connectome(np.ones((n, n)), atlas='aal3', display_type='object')
+    yab.plot_connectome(np.ones((n, n)), atlas='aal3', category='subcortical', views=['superior'],
+                        display_type='object').close()
+
+def test_custom_cortical_lut(tmp_path):
+    """A FreeSurfer-style LUT ('#' comments, '0 Unknown') in a folder named like 'my_luts' with other .txt files."""
+    import shutil
+    from yabplot.data import _resolve_resource_path, _find_cortical_files
+    csv, lut = _find_cortical_files(_resolve_resource_path('aparc', 'cortical'), strict_name='aparc')
+    folder = tmp_path / 'my_luts' / 'atlas'
+    folder.mkdir(parents=True)
+    shutil.copy(csv, folder)
+    (folder / 'aparc_LUT.txt').write_text('# No. Label Name: R G B A\n0 Unknown 0 0 0 0\n' + open(lut).read())
+    (folder / 'notes.txt').write_text('my notes\n')
+    regions = yab.get_atlas_regions(None, 'cortical', str(folder))
+    assert regions == yab.get_atlas_regions('aparc', 'cortical')
+    yab.plot_connectome(np.ones((len(regions), len(regions))), custom_atlas_path=str(folder),
+                        views=['superior'], display_type='object').close()
+
 
 def test_matplotlib_ax_compatibility():
     """Verify that plotting on a provided Matplotlib axis works correctly."""
@@ -206,6 +257,27 @@ def test_matplotlib_ax_compatibility():
     ret_ax.set_title("Test Title")
     assert ret_ax.get_title() == "Test Title"
     plt.close(fig)
+
+def test_cbar():
+    """Verify that a hidden colorbar keeps its room, also without data, and that False leaves it out."""
+    regions = yab.get_atlas_regions('aseg', 'subcortical')
+    data = dict(zip(regions, np.linspace(0, 1, len(regions))))
+    cases = [(data, True), (data, 'hidden'), (None, 'hidden'), (data, False)]
+    fig, axes = plt.subplots(4, 1)
+    for ax, (d, cbar) in zip(axes, cases):
+        yab.plot_subcortical(data=d, atlas='aseg', views=['left_lateral'], ax=ax, cbar=cbar)
+    fig.canvas.draw()
+    widths = [ax.get_position().width for ax in axes]
+    assert widths[0] == widths[1] == widths[2] < widths[3]
+    assert sum(bool(a.child_axes) for a in fig.axes) == 1
+    plt.close(fig)
+    # pyvista modes: (rows, colorbars), the bottom row holds the colorbar
+    for (d, cbar), expected in zip(cases, [(2, 1), (2, 0), (2, 0), (1, 0)]):
+        p = yab.plot_subcortical(data=d, atlas='aseg', views=['left_lateral'], display_type='object', cbar=cbar)
+        assert (p.shape[0], len(p.scalar_bars)) == expected
+        p.close()
+    with pytest.raises(ValueError, match='cbar'):
+        yab.plot_subcortical(atlas='aseg', cbar='hide')
 
 def test_export_path(tmp_path):
     """Verify that export_path correctly saves a file to disk."""
@@ -326,6 +398,13 @@ def test_subcortical_plot_regions_separately(tmp_path):
         assert f.stat().st_size > 0, f"{f.name} is empty"
 
 
+def test_plot_regions_separately_border_width(tmp_path):
+    """The documented outline key border_width also works when regions are plotted one by one."""
+    yab.plot_subcortical(atlas='aseg', display_type='matplotlib', plot_regions_separately=True,
+                         views=['superior'], outline={'border_width': 0.5}, export_path=str(tmp_path))
+    assert list(tmp_path.glob("*.png"))
+
+
 def test_subcortical_cmap_object_atlas_mode():
     """A Colormap object (not just a str) must work in atlas mode (data=None).
 
@@ -388,3 +467,90 @@ def test_mesh_cache_separates_custom_atlases(tmp_path):
     a = _retrieve_static_mesh('subcortical', paths[0])
     b = _retrieve_static_mesh('subcortical', paths[1])
     assert a.n_points != b.n_points
+
+
+@pytest.mark.parametrize("name, expected", [
+    ("Left-Thalamus", (True, False)),
+    ("Thal_IL_R", (False, True)),
+    ("ctx-lh-bankssts", (True, False)),
+    ("R-Pu.l", (False, True)),          # right lateral pulvinar, not both sides
+    ("HIP-head-l-rh", (False, True)),
+    ("Vermis_IX", (False, False)),
+])
+def test_get_side_tokens(name, expected):
+    """Verify that a side word at the start or end of a name decides its hemisphere."""
+    from yabplot.plotting import _get_side_tokens
+    assert _get_side_tokens(name) == expected
+
+@pytest.mark.parametrize("style", ['callouts', 'names', 'numbers'])
+def test_labels(style):
+    """Verify that labels name only the regions seen in the view, and that numbers follow the atlas order."""
+    regions = yab.get_atlas_regions('aseg', 'subcortical')
+    ax = yab.plot_subcortical(atlas='aseg', views=['left_lateral'], labels=True, label_style=style)
+    if style == 'numbers':
+        key = [t.get_text() for t in ax.child_axes[0].texts]
+        numbers, names = key[0::2], key[1::2]
+        assert numbers == [str(regions.index(n) + 1) for n in names]
+    else:
+        names = [t.get_text() for t in ax.texts]
+    assert names and all(n.startswith('Left-') for n in names)
+    plt.close('all')
+
+def test_labels_list_and_errors():
+    """Verify that a list labels only those regions, a hidden one is reported, and bad options are refused."""
+    with pytest.warns(UserWarning, match='Right-Thalamus'):
+        ax = yab.plot_subcortical(atlas='aseg', views=['left_lateral'], labels=['Left-Thalamus', 'Right-Thalamus'])
+    assert [t.get_text() for t in ax.texts] == ['Left-Thalamus']
+    with pytest.raises(ValueError, match='label_style'):
+        yab.plot_subcortical(atlas='aseg', labels=True, label_style='bubbles')
+    with pytest.raises(ValueError, match='label_kwargs'):
+        yab.plot_subcortical(atlas='aseg', labels=True, label_kwargs={'size': 3})
+    plt.close('all')
+
+def test_labels_other_plots(synthetic_nifti):
+    """Verify that the other plot types write their labels, and that names placed with a colorbar do not overlap."""
+    def texts(ax):
+        return sorted(t.get_text() for t in ax.texts)
+    regions = yab.get_atlas_regions('aparc', 'cortical')
+    ax = yab.plot_cortical(np.linspace(0, 1, len(regions)), atlas='aparc', views=['left_lateral'],
+                           labels=True, label_style='names')
+    assert len(texts(ax)) > 10 and all(n.startswith('L_') for n in texts(ax))
+    ax.figure.canvas.draw()
+    boxes = [t.get_window_extent() for t in ax.texts]
+    assert not any(a.overlaps(b) for i, a in enumerate(boxes) for b in boxes[i + 1:])
+    assert texts(yab.plot_tracts(atlas='xtract_tiny', views=['left_lateral'], labels=True))
+    matrix = np.random.default_rng(0).random((len(regions), len(regions)))
+    nodes = ['L_lateraloccipital', 'L_superiorfrontal', 'R_precentral']
+    assert texts(yab.plot_connectome(matrix, atlas='aparc', views=['superior'], edge_threshold=0.99,
+                                     node_size=3.0, labels=nodes, label_style='names')) == sorted(nodes)
+    lh, rh = pv.Sphere(radius=50), pv.Sphere(radius=50)
+    lh['Data'] = rh['Data'] = np.where(lh.points[:, 2] > 0, 1, 2)
+    assert texts(yab.plot_vertexwise(lh, rh, lut='auto', views=['left_lateral'],
+                                     labels={1: 'top', 2: 'bottom'})) == ['bottom', 'top']
+    # the peak of a cluster of equal values is its middle
+    assert texts(yab.plot_voxelwise(synthetic_nifti, threshold=5.0, blur_sigma=0, views=['superior'],
+                                    labels=True)) == ['(10, 10, 10)']
+    plt.close('all')
+
+def test_labels_click():
+    """Verify that a click on a region in the interactive window writes its name, and a click beside it clears it."""
+    from yabplot.labels import start_labels, add_label_mesh, enable_click_names
+    plotter = pv.Plotter(off_screen=True, window_size=(200, 200))
+    labels = start_labels(True, ['a', 'b'])
+    for name, x in [('a', -1.5), ('b', 1.5)]:
+        sphere = pv.Sphere(center=(x, 0, 0))
+        plotter.add_mesh(sphere)
+        add_label_mesh(labels, plotter.renderer, sphere, region=name)
+    plotter.view_xy()
+    plotter.show(auto_close=False)
+    enable_click_names(plotter, labels)
+    plotter.iren.interactor.Enable()  # an off-screen window ignores events otherwise
+    def shown():
+        props = plotter.renderer.GetViewProps()
+        return [props.GetItemAsObject(i).GetInput() for i in range(props.GetNumberOfItems())
+                if props.GetItemAsObject(i).IsA('vtkTextActor')]
+    plotter.iren._mouse_left_button_click(150, 100)
+    assert shown() == ['b']
+    plotter.iren._mouse_left_button_click(100, 190)
+    assert shown() == []
+    plotter.close()

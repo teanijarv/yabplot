@@ -4,6 +4,7 @@ import nibabel as nib
 import pyvista as pv
 import matplotlib.pyplot as plt
 import os
+import warnings
 
 def load_gii(gii_path):
     """Load GIfTI geometry (vertices, faces)."""
@@ -102,6 +103,20 @@ def prep_data(data, regions, atlas, category):
         # map strictly by order
         data = dict(zip(regions, data))
 
+    # names that are not regions of the atlas would be left grey without a word
+    if isinstance(data, dict) and regions is not None:
+        known = set(regions)
+        unknown = [k for k in data if k not in known]
+        if unknown:
+            which = f"atlas '{atlas}'" if atlas else "the custom atlas"
+            hint = f"('{atlas}', '{category}')" if atlas else ""
+            listed = ', '.join(repr(k) for k in unknown[:10]) + (', ...' if len(unknown) > 10 else '')
+            warnings.warn(
+                f"{len(unknown)} of {len(data)} names are not regions of {which} and are left out: "
+                f"{listed}. Use `yabplot.get_atlas_regions{hint}` to see its region names."
+            )
+            data = {k: v for k, v in data.items() if k in known}
+
     #resolve any present tsf paths:
     if isinstance(data, dict):
         data = {
@@ -111,11 +126,19 @@ def prep_data(data, regions, atlas, category):
 
     return data
 
+def widen_equal_limits(vmin, vmax):
+    """equal color limits are stretched to 0, so the value gets the end of the colormap on its
+    side of 0 and the colors match the colorbar (vtk would draw the low end for any value)."""
+    if vmin != vmax: return vmin, vmax
+    if vmin > 0: return 0, vmax
+    if vmin < 0: return vmin, 0
+    return -0.1, 0.1
+
 def generate_distinct_colors(n_colors, seed=42):
     """Generate visually distinct colors using Golden Ratio."""
-    np.random.seed(seed)
+    # its own generator, so the user's np.random is left alone (same colors as np.random.seed)
     colors = []
-    hue = np.random.rand()
+    hue = np.random.RandomState(seed).rand()
     for _ in range(n_colors):
         hue = (hue + 0.618033988749895) % 1.0
         colors.append(plt.cm.hsv(hue)[:3])
@@ -124,9 +147,9 @@ def generate_distinct_colors(n_colors, seed=42):
 def parse_lut(lut_path):
     """parses LUT to color array and name list."""
 
-    # load and sort by ID to ensure strict order (1..N)
-    df = pd.read_csv(lut_path, sep=r'\s+', header=None)
-    df = df.sort_values(by=0)
+    # load and sort by ID to ensure strict order (1..N); '#' starts a comment, ID 0 is the background
+    df = pd.read_csv(lut_path, sep=r'\s+', header=None, comment='#')
+    df = df[df[0] != 0].sort_values(by=0)
 
     ids = df[0].values
     names = df[1].tolist()

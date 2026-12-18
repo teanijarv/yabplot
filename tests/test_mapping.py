@@ -14,13 +14,12 @@ def test_prep_data_array():
     assert result['C'] == 3
 
 def test_prep_data_dict():
-    """Verify that dictionaries are passed through correctly."""
+    """Verify that dictionaries are passed through, and names not in the atlas are left out with a warning."""
     regions = ['A', 'B', 'C']
-    data = {'A': 10, 'B': 20}
-    result = prep_data(data, regions, 'test_atlas', 'cortical')
-    assert isinstance(result, dict)
-    assert result['A'] == 10
-    assert result['B'] == 20
+    data = {'A': 10, 'B': 20, 'typo': 99}
+    with pytest.warns(UserWarning, match="1 of 3 names are not regions"):
+        result = prep_data(data, regions, 'test_atlas', 'cortical')
+    assert result == {'A': 10, 'B': 20}
 
 def test_prep_data_series():
     """Verify that pandas Series are correctly converted using their index."""

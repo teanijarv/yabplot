@@ -3,6 +3,7 @@ import pytest
 import numpy as np
 import nibabel as nib
 import pyvista as pv
+from scipy.spatial import cKDTree
 from yabplot.atlas_builder import build_subcortical_atlas, _to_int_labels
 
 pv.OFF_SCREEN = True
@@ -135,3 +136,76 @@ def test_build_subcortical_atlas_both_filters_raises(tmp_path):
             include_list=["thalamus"],
             exclude_list=["cerebellum"],
         )
+
+
+def test_build_subcortical_atlas_groups_share_walls(tmp_path):
+    """Verify that grouped regions share their wall faces and keep about their volume."""
+    data = np.zeros((30, 30, 30))
+    data[8:22, 8:22, 8:15], data[8:22, 8:22, 15:22] = 1, 2
+    data[2:6, 2:6, 2:6] = 3
+    nii_path = str(tmp_path / "groups.nii.gz")
+    nib.save(nib.Nifti1Image(data, np.eye(4)), nii_path)
+    out_dir = str(tmp_path / "out")
+    names = {1: "lower", 2: "upper", 3: "alone"}
+
+    build_subcortical_atlas(nii_path, names, out_dir, groups={"block": ["lower", "upper"]})
+
+    meshes = {n: pv.read(os.path.join(out_dir, f"{n}.vtk")) for n in names.values()}
+    lower, upper = (np.asarray(meshes[n].cell_centers().points) for n in ("lower", "upper"))
+    shared = cKDTree(upper).query(lower)[0] < 1e-4
+    assert shared.sum() > 100
+    for n in ("lower", "upper"):
+        assert abs(abs(meshes[n].volume) - 14 * 14 * 7) / (14 * 14 * 7) < 0.15
+
+    with pytest.raises(ValueError, match="not in the atlas"):
+        build_subcortical_atlas(nii_path, names, out_dir, groups=[["lower", "nowhere"]])
+    with pytest.raises(ValueError, match="more than one group"):
+        build_subcortical_atlas(nii_path, names, out_dir, groups=[["lower", "upper"], ["upper", "alone"]])
+    with pytest.raises(ValueError, match="twice in one group"):
+        build_subcortical_atlas(nii_path, names, out_dir, groups=[["lower", "upper", "lower"]])
+
+
+def test_build_subcortical_atlas_wide_blur_keeps_thin_tail(tmp_path):
+    """Verify that a blur over 1 voxel smooths thick parts but keeps a thin tail's length."""
+    data = np.zeros((50, 30, 30))
+    data[5:20, 7:23, 7:23] = 1   # thick block
+    data[20:42, 14:17, 14:17] = 1  # thin tail, 3 voxels across (a blur of 2 everywhere cuts it off)
+    nii_path = str(tmp_path / "tail.nii.gz")
+    nib.save(nib.Nifti1Image(data, np.eye(4)), nii_path)
+    out_dir = str(tmp_path / "out")
+
+    build_subcortical_atlas(nii_path, {1: "tailed"}, out_dir, blur=2.0)
+
+    mesh = pv.read(os.path.join(out_dir, "tailed.vtk"))
+    assert mesh.bounds[1] > 39.5  # the tail ends at voxel 41
+    assert abs(abs(mesh.volume) - data.sum()) / data.sum() < 0.05
+    assert len(mesh.split_bodies()) == 1
+
+
+@pytest.mark.parametrize("shape", ["boxes", "ellipsoids"])
+def test_build_subcortical_atlas_group_meshes_face_out(tmp_path, shape):
+    """Verify that grouped meshes enclose a positive volume, with no patch of faces flipped."""
+    from yabplot.mesh import _flipped_faces
+    if shape == "boxes":
+        data = np.zeros((30, 30, 30))
+        data[8:22, 8:22, 8:15], data[8:22, 8:22, 15:22] = 1, 2
+    else:
+        # two touching ellipsoids, where vtk's orientation left a flipped patch
+        i, j, k = np.indices((60, 60, 60)) - 30
+        data = np.zeros((60, 60, 60))
+        data[((i + 6) / 10) ** 2 + (j / 7) ** 2 + (k / 7) ** 2 < 1] = 1
+        data[((i - 6) / 10) ** 2 + (j / 7) ** 2 + (k / 7) ** 2 < 1] = 2
+    nii_path = str(tmp_path / "groups.nii.gz")
+    nib.save(nib.Nifti1Image(data, np.eye(4)), nii_path)
+    out_dir = str(tmp_path / "out")
+
+    build_subcortical_atlas(nii_path, {1: "lower", 2: "upper"}, out_dir,
+                            groups=[["lower", "upper"]], blur=2.0 if shape == "boxes" else 1.0)
+
+    for label, name in ((1, "lower"), (2, "upper")):
+        mesh = pv.read(os.path.join(out_dir, f"{name}.vtk"))
+        p, f = np.asarray(mesh.points), mesh.faces.reshape(-1, 4)[:, 1:]
+        signed = np.einsum('ij,ij->i', p[f[:, 0]], np.cross(p[f[:, 1]], p[f[:, 2]])).sum() / 6
+        assert signed > 0
+        assert not _flipped_faces(f).any()
+        assert abs(signed - (data == label).sum()) / (data == label).sum() < 0.1
