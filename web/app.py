@@ -74,6 +74,15 @@ app = FastAPI(title='yabplot', lifespan=lifespan, docs_url=None, redoc_url=None)
 app.state.online = False
 
 
+@app.middleware('http')
+async def no_cache(request, call_next):
+    # browsers ask again each time (a short "not changed" if it is the same), so after an update
+    # nobody sees the old page, or the new page with the old app.js
+    response = await call_next(request)
+    response.headers['Cache-Control'] = 'no-cache'
+    return response
+
+
 class Settings(BaseModel):
     upload: str | None = None
     plot: str
