@@ -6,6 +6,9 @@ repo_name: teanijarv/yabplot
 extra_css:
   - assets/custom.css
 
+extra_javascript:
+  - assets/gallery.js
+
 theme:
   icon:
     logo: material/brain
@@ -54,8 +57,16 @@ plugins:
   - mkdocs-jupyter:
       execute: false
 
+markdown_extensions:
+  - admonition
+  - md_in_html
+  - pymdownx.details
+  - pymdownx.highlight
+  - pymdownx.superfences
+
 nav:
   - home: index.md
+  - gallery: gallery.md
   - tutorials:
       - available atlases: tutorials/available_atlases.ipynb
       - getting started: tutorials/getting_started.ipynb
@@ -76,3 +87,4 @@ nav:
       - helper utilities: reference/utils.md
       - mesh utilities: reference/mesh.md
       - custom atlas building: reference/atlas_builder.md
+  - citation: citation.md

@@ -19,7 +19,7 @@ the idea is simple. while there are already amazing visualization tools availabl
 * **flexible data mapping:** pass data as arrays for strict ordering or dictionaries for partial/name-based mapping.
 * **custom atlases:** build and use custom cortical parcellations, subcortical segmentations, and tractography datasets.
 * **volume projection:** project nifti images to cortical surfaces or tractograms for vertex-wise and tractometry visualizations, or plot the volumes voxel-wise.
-* **styles:** shaded 3D looks (`default`, `matte`, `sculpted`, `soft`) or flat, outlined ones that look like 2D illustrations (`flat`, `toon`), the same for every plot type.
+* **styles:** shaded 3D looks or flat ones that look like 2D illustrations, the same for every plot type.
 * **publication-oriented output:** generate static figures, saved images, and interactive 3D views.
 
 ## installation
