@@ -13,7 +13,7 @@ extra_javascript:
 theme:
   icon:
     logo: material/brain
-  favicon: material/brain
+  favicon: assets/favicon.svg
   name: material
   font:
     text: Roboto
