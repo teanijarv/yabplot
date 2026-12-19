@@ -8,6 +8,7 @@ extra_css:
 
 extra_javascript:
   - assets/gallery.js
+  - assets/resources.js
 
 theme:
   icon:
@@ -59,6 +60,7 @@ plugins:
 
 markdown_extensions:
   - admonition
+  - attr_list
   - md_in_html
   - pymdownx.details
   - pymdownx.highlight
@@ -67,8 +69,8 @@ markdown_extensions:
 nav:
   - home: index.md
   - gallery: gallery.md
+  - resources: resources.md
   - tutorials:
-      - available atlases: tutorials/available_atlases.ipynb
       - getting started: tutorials/getting_started.ipynb
       - data mapping: tutorials/data_mapping.ipynb
       - plot styling: tutorials/plot_styling.ipynb

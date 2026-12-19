@@ -4,6 +4,8 @@ examples/
 examples_/
 docs/tutorials/tutorial_data/
 dev/
+scripts/gallery/hashes/
+scripts/gallery/work/
 site/
 tutorial_data/
 test.ipynb

@@ -164,3 +164,65 @@
   line-height: 1.5;
   color: var(--md-default-fg-color--light);
 }
+
+/* resources page */
+.md-typeset .yab-variants img,
+.md-typeset .yab-one img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.md-typeset img.yab-half {
+  display: block;
+  width: min(100%, 26rem);
+  margin: .6em 0;
+}
+
+/* versions of an atlas, two to a row */
+.md-typeset .yab-variants {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .8rem 1.2rem;
+  margin: 1em 0;
+}
+
+@media screen and (max-width: 30em) {
+  .md-typeset .yab-variants {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.md-typeset .yab-variants figure {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  width: auto;
+}
+
+/* a picture shorter than the one next to it sits in the middle, so the captions of a row line up */
+.md-typeset .yab-variants figure img {
+  margin: auto 0;
+}
+
+.md-typeset figure.yab-one {
+  margin: 1em 0;
+  width: 100%;
+  max-width: none;
+}
+
+.md-typeset .yab-variants figcaption,
+.md-typeset .yab-one figcaption {
+  margin: .2em 0 0;
+  font-size: .64rem;
+  max-width: none;
+}
+
+.md-typeset img.yab-zoom {
+  cursor: zoom-in;
+}
+
+/* a picture opened large, in the gallery's popup (.yab-pop) */
+.md-typeset .yab-pop--pic img {
+  max-height: 80vh;
+}

@@ -3912,7 +3912,7 @@ yab.plot_subcortical(
 * [ENIGMA Toolbox](https://github.com/MICA-MNI/ENIGMA) (Larivière et al. 2021)
 * [JHU-ICBM FA template](https://neurovault.org/images/264/) (Mori et al. 2008)
 * [Melbourne Subcortex Atlas](https://github.com/yetianmed/subcortex) (Tian et al. 2020)
-* the atlases and tracts: each one's paper is listed in [available atlases](tutorials/available_atlases.ipynb)
+* the atlases and tracts: each one's paper is listed in [resources](resources.md)
 
 <p class="yab-fine">pictures of neuromaps and hansen_receptors maps are adapted from them under
 <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, and those of the HCP-1065 tracts

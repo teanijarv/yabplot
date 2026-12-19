@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 from yabplot.data import get_available_resources, get_atlas_regions
 
@@ -41,3 +43,10 @@ def test_get_atlas_regions_invalid():
         get_atlas_regions('aparc', 'invalid_category')
     with pytest.raises(ValueError):
         get_atlas_regions('not_an_atlas', 'cortical')
+
+def test_resources_page_lists_everything():
+    """docs/resources.md names every resource; if not, run scripts/resources/ again."""
+    page = (Path(__file__).parent.parent / 'docs' / 'resources.md').read_text()
+    for names in get_available_resources().values():
+        for name in names:
+            assert any(f in page for f in (f"'{name}'", f"`{name}`", f"<code>{name}</code>")), name
