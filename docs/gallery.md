@@ -14,7 +14,7 @@ click a picture to see it larger and its code.
 <figure><a href="../assets/gallery/c01.webp" data-pid="c01" data-w="502" data-h="371"><img src="../assets/gallery/c01.webp" alt="principal gradient of connectivity, toon style" loading="lazy"></a><figcaption>principal gradient of connectivity, toon style</figcaption></figure>
 <figure><a href="../assets/gallery/v02.webp" data-pid="v02" data-w="357" data-h="444"><img src="../assets/gallery/v02.webp" alt="mu-opioid receptor density (PET), superior view" loading="lazy"></a><figcaption>mu-opioid receptor density (PET), superior view</figcaption></figure>
 <figure><a href="../assets/gallery/c40.webp" data-pid="c40" data-w="480" data-h="468"><img src="../assets/gallery/c40.webp" alt="the sensorimotor-association axis in all six styles" loading="lazy"></a><figcaption>the sensorimotor-association axis in all six styles</figcaption></figure>
-<figure><a href="../assets/gallery/s09.webp" data-pid="s09" data-w="410" data-h="370"><img src="../assets/gallery/s09.webp" alt="Brainnetome subcortex, one colour per pair" loading="lazy"></a><figcaption>Brainnetome subcortex, one colour per pair</figcaption></figure>
+<figure><a href="../assets/gallery/s09.webp" data-pid="s09" data-w="414" data-h="383"><img src="../assets/gallery/s09.webp" alt="Brainnetome subcortex, one colour per pair" loading="lazy"></a><figcaption>Brainnetome subcortex, one colour per pair</figcaption></figure>
 <figure><a href="../assets/gallery/c02.webp" data-pid="c02" data-w="499" data-h="367"><img src="../assets/gallery/c02.webp" alt="T1w/T2w myelin" loading="lazy"></a><figcaption>T1w/T2w myelin</figcaption></figure>
 <figure><a href="../assets/gallery/w13.webp" data-pid="w13" data-w="497" data-h="368"><img src="../assets/gallery/w13.webp" alt="association tracts of the left hemisphere (XTRACT), glass brain" loading="lazy"></a><figcaption>association tracts of the left hemisphere (XTRACT), glass brain</figcaption></figure>
 <figure class="wide"><a href="../assets/gallery/c44.webp" data-pid="c44" data-w="800" data-h="281"><img src="../assets/gallery/c44.webp" alt="kappa opioid receptor density (PET), Schaefer 400, default network outlined" loading="lazy"></a><figcaption>kappa opioid receptor density (PET), Schaefer 400, default network outlined</figcaption></figure>
@@ -40,9 +40,9 @@ click a picture to see it larger and its code.
 <figure><a href="../assets/gallery/c22.webp" data-pid="c22" data-w="499" data-h="367"><img src="../assets/gallery/c22.webp" alt="cortical thickness, left temporal lobe epilepsy vs controls, matte style" loading="lazy"></a><figcaption>cortical thickness, left temporal lobe epilepsy vs controls, matte style</figcaption></figure>
 <figure><a href="../assets/gallery/s10.webp" data-pid="s10" data-w="468" data-h="378"><img src="../assets/gallery/s10.webp" alt="MuSus subcortex, colours from a colormap, toon style" loading="lazy"></a><figcaption>MuSus subcortex, colours from a colormap, toon style</figcaption></figure>
 <figure><a href="../assets/gallery/c06.webp" data-pid="c06" data-w="358" data-h="444"><img src="../assets/gallery/c06.webp" alt="cortical expansion from macaque to human, matte style" loading="lazy"></a><figcaption>cortical expansion from macaque to human, matte style</figcaption></figure>
-<figure><a href="../assets/gallery/w05.webp" data-pid="w05" data-w="495" data-h="374"><img src="../assets/gallery/w05.webp" alt="cingulum and fornix, flat style" loading="lazy"></a><figcaption>cingulum and fornix, flat style</figcaption></figure>
+<figure><a href="../assets/gallery/w05.webp" data-pid="w05" data-w="498" data-h="375"><img src="../assets/gallery/w05.webp" alt="cingulum and fornix, flat style" loading="lazy"></a><figcaption>cingulum and fornix, flat style</figcaption></figure>
 <figure><a href="../assets/gallery/c29.webp" data-pid="c29" data-w="358" data-h="445"><img src="../assets/gallery/c29.webp" alt="mGluR5 receptor density (PET), Schaefer 400" loading="lazy"></a><figcaption>mGluR5 receptor density (PET), Schaefer 400</figcaption></figure>
-<figure><a href="../assets/gallery/k09.webp" data-pid="k09" data-w="358" data-h="316"><img src="../assets/gallery/k09.webp" alt="structural connectome, aparc, nodes in their atlas colours, toon style" loading="lazy"></a><figcaption>structural connectome, aparc, nodes in their atlas colours, toon style</figcaption></figure>
+<figure><a href="../assets/gallery/k09.webp" data-pid="k09" data-w="361" data-h="334"><img src="../assets/gallery/k09.webp" alt="structural connectome, aparc, nodes in their atlas colours, toon style" loading="lazy"></a><figcaption>structural connectome, aparc, nodes in their atlas colours, toon style</figcaption></figure>
 <figure><a href="../assets/gallery/c07.webp" data-pid="c07" data-w="502" data-h="371"><img src="../assets/gallery/c07.webp" alt="third gradient of connectivity, toon style" loading="lazy"></a><figcaption>third gradient of connectivity, toon style</figcaption></figure>
 <figure><a href="../assets/gallery/s04.webp" data-pid="s04" data-w="415" data-h="397"><img src="../assets/gallery/s04.webp" alt="subcortical volume, left temporal lobe epilepsy vs controls, toon style" loading="lazy"></a><figcaption>subcortical volume, left temporal lobe epilepsy vs controls, toon style</figcaption></figure>
 <figure><a href="../assets/gallery/c48.webp" data-pid="c48" data-w="361" data-h="448"><img src="../assets/gallery/c48.webp" alt="cortical thickness, early-onset psychosis vs controls, toon style, superior view" loading="lazy"></a><figcaption>cortical thickness, early-onset psychosis vs controls, toon style, superior view</figcaption></figure>
@@ -78,7 +78,7 @@ click a picture to see it larger and its code.
 <figure><a href="../assets/gallery/c50.webp" data-pid="c50" data-w="502" data-h="371"><img src="../assets/gallery/c50.webp" alt="GABA-A receptor density (flumazenil PET), Glasser 360, toon style" loading="lazy"></a><figcaption>GABA-A receptor density (flumazenil PET), Glasser 360, toon style</figcaption></figure>
 <figure><a href="../assets/gallery/k04.webp" data-pid="k04" data-w="437" data-h="405"><img src="../assets/gallery/k04.webp" alt="subcortical functional connectome, glass brain" loading="lazy"></a><figcaption>subcortical functional connectome, glass brain</figcaption></figure>
 <figure><a href="../assets/gallery/c45.webp" data-pid="c45" data-w="498" data-h="374"><img src="../assets/gallery/c45.webp" alt="translocator protein TSPO (PBR28 PET), flat style" loading="lazy"></a><figcaption>translocator protein TSPO (PBR28 PET), flat style</figcaption></figure>
-<figure><a href="../assets/gallery/w15.webp" data-pid="w15" data-w="460" data-h="360"><img src="../assets/gallery/w15.webp" alt="thalamic radiations of the right hemisphere: anterior, superior, posterior, toon style" loading="lazy"></a><figcaption>thalamic radiations of the right hemisphere: anterior, superior, posterior, toon style</figcaption></figure>
+<figure><a href="../assets/gallery/w15.webp" data-pid="w15" data-w="497" data-h="374"><img src="../assets/gallery/w15.webp" alt="thalamic radiations of the right hemisphere: anterior, superior, posterior, toon style" loading="lazy"></a><figcaption>thalamic radiations of the right hemisphere: anterior, superior, posterior, toon style</figcaption></figure>
 <figure><a href="../assets/gallery/c35.webp" data-pid="c35" data-w="480" data-h="468"><img src="../assets/gallery/c35.webp" alt="Yeo networks, Schaefer 100 to 1000" loading="lazy"></a><figcaption>Yeo networks, Schaefer 100 to 1000</figcaption></figure>
 <figure><a href="../assets/gallery/s12.webp" data-pid="s12" data-w="442" data-h="330"><img src="../assets/gallery/s12.webp" alt="brainstem arousal nuclei, named" loading="lazy"></a><figcaption>brainstem arousal nuclei, named</figcaption></figure>
 <figure><a href="../assets/gallery/c25.webp" data-pid="c25" data-w="358" data-h="332"><img src="../assets/gallery/c25.webp" alt="cortical thinning with age, 60–90 years, sculpted style" loading="lazy"></a><figcaption>cortical thinning with age, 60–90 years, sculpted style</figcaption></figure>
@@ -86,9 +86,9 @@ click a picture to see it larger and its code.
 <figure><a href="../assets/gallery/c32.webp" data-pid="c32" data-w="498" data-h="374"><img src="../assets/gallery/c32.webp" alt="cannabinoid CB1 receptor density (PET), Schaefer 100, flat style" loading="lazy"></a><figcaption>cannabinoid CB1 receptor density (PET), Schaefer 100, flat style</figcaption></figure>
 <figure><a href="../assets/gallery/s14.webp" data-pid="s14" data-w="480" data-h="519"><img src="../assets/gallery/s14.webp" alt="subcortical volume in six more disorders, each vs controls" loading="lazy"></a><figcaption>subcortical volume in six more disorders, each vs controls</figcaption></figure>
 <figure><a href="../assets/gallery/c11.webp" data-pid="c11" data-w="358" data-h="332"><img src="../assets/gallery/c11.webp" alt="Neurosynth cognitive axis (first component), anterior view" loading="lazy"></a><figcaption>Neurosynth cognitive axis (first component), anterior view</figcaption></figure>
-<figure><a href="../assets/gallery/w08.webp" data-pid="w08" data-w="342" data-h="382"><img src="../assets/gallery/w08.webp" alt="XTRACT tracts, toon style, in a glass brain" loading="lazy"></a><figcaption>XTRACT tracts, toon style, in a glass brain</figcaption></figure>
+<figure><a href="../assets/gallery/w08.webp" data-pid="w08" data-w="342" data-h="382"><img src="../assets/gallery/w08.webp" alt="XTRACT tracts, toon style" loading="lazy"></a><figcaption>XTRACT tracts, toon style</figcaption></figure>
 <figure><a href="../assets/gallery/c39.webp" data-pid="c39" data-w="502" data-h="371"><img src="../assets/gallery/c39.webp" alt="Brainnetome atlas, flat style" loading="lazy"></a><figcaption>Brainnetome atlas, flat style</figcaption></figure>
-<figure><a href="../assets/gallery/k06.webp" data-pid="k06" data-w="448" data-h="337"><img src="../assets/gallery/k06.webp" alt="a connectivity difference, simulated: both signs, toon style" loading="lazy"></a><figcaption>a connectivity difference, simulated: both signs, toon style</figcaption></figure>
+<figure><a href="../assets/gallery/k06.webp" data-pid="k06" data-w="451" data-h="340"><img src="../assets/gallery/k06.webp" alt="a connectivity difference, simulated: both signs, toon style" loading="lazy"></a><figcaption>a connectivity difference, simulated: both signs, toon style</figcaption></figure>
 <figure><a href="../assets/gallery/c49.webp" data-pid="c49" data-w="499" data-h="367"><img src="../assets/gallery/c49.webp" alt="surface area, adolescents with recurrent depression vs controls, matte style" loading="lazy"></a><figcaption>surface area, adolescents with recurrent depression vs controls, matte style</figcaption></figure>
 <figure><a href="../assets/gallery/s07.webp" data-pid="s07" data-w="513" data-h="341"><img src="../assets/gallery/s07.webp" alt="thalamic nuclei, simulated effects, toon style" loading="lazy"></a><figcaption>thalamic nuclei, simulated effects, toon style</figcaption></figure>
 <figure><a href="../assets/gallery/c33.webp" data-pid="c33" data-w="499" data-h="367"><img src="../assets/gallery/c33.webp" alt="histamine H3 receptor density (PET), aparc, sculpted style" loading="lazy"></a><figcaption>histamine H3 receptor density (PET), aparc, sculpted style</figcaption></figure>
@@ -1453,7 +1453,6 @@ yab.plot_tracts(
     cmap='Set2',
     nan_alpha=0.0,
     style='flat',
-    bmesh_style='glass',
     tract_kwargs={'render_lines_as_tubes': True, 'line_width': 2.0},
     views=['left_lateral'],
     cbar=False,
@@ -3295,9 +3294,7 @@ import matplotlib.pyplot as plt
 import yabplot as yab
 
 fig, ax = plt.subplots()
-yab.plot_tracts(
-    atlas='xtract_small', style='toon', bmesh_style='glass', views=['anterior'], cbar=False, ax=ax
-)
+yab.plot_tracts(atlas='xtract_small', style='toon', views=['anterior'], cbar=False, ax=ax)
 ```
 
 </div>
@@ -3349,7 +3346,6 @@ yab.plot_connectome(
     edge_vminmax=[-0.8, 0.8],
     node_size=0.6,
     style='toon',
-    bmesh_style='glass',
     views=['right_lateral'],
     cbar=False,
     ax=ax,
