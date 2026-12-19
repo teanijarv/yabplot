@@ -1,10 +1,20 @@
 """Example files, made up from the atlases with fixed random numbers. None of it is real data."""
 
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
 import nibabel as nib
 import numpy as np
 import pandas as pd
 import yabplot as yab
+from PIL import Image
 
+import detect
+import options
 from atlases import regions
 
 # MNI152 grid with 2 mm voxels
@@ -98,3 +108,31 @@ SAMPLES = {
     'vertexwise': (surface, 'values on the surface, two gifti files'),
     'wrong names': (mismatched, 'a table that only partly fits, csv'),
 }
+
+
+def pictures(folder=Path(__file__).parent / 'static' / 'pictures'):
+    """Draws the examples as the app does, for the first page."""
+    folder.mkdir(exist_ok=True)
+    for name, (make, _) in SAMPLES.items():
+        if name == 'wrong names': continue
+        work = Path(tempfile.mkdtemp())
+        info = detect.read_files(work, make(work))
+        first = detect.suggest(work, info)[0]
+        column = info['value_columns'][0]['index'] if info.get('value_columns') else None
+        fit = detect.match(work, info, first['plot'], first['atlas'], column, category=first.get('category'))
+        (work / 'plot.py').write_text(options.python_code(first['plot'], first['atlas'], info, fit, first.get('options', {}),
+                                                          first.get('source'), column, category=fit['category']))
+        subprocess.run([sys.executable, Path(__file__).parent / 'render.py', 'figure'], cwd=work, check=True,
+                       env={**os.environ, 'MPLBACKEND': 'Agg'})
+        # small, on white, in 256 colors
+        figure = Image.open(work / 'figure.png').convert('RGBA')
+        figure.thumbnail((480, 480))
+        picture = Image.new('RGB', figure.size, 'white')
+        picture.paste(figure, mask=figure)
+        picture.quantize(256).save(folder / f'{name}.png', optimize=True)
+        shutil.rmtree(work)
+
+
+if __name__ == '__main__':
+    # the pictures of the examples on the first page, after a change of yabplot's look
+    pictures()

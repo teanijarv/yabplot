@@ -407,6 +407,7 @@ def match(folder, info, plot, atlas, column=None, rename=False, category=None):
                                 f'{plural(len(to), "name")} can be renamed, see below.'}
     if known:
         out['how'] = 'wide' if info.get('wide') else 'name'
+        out['known'], out['names'] = len(known), len(set(names))
         unknown = [u for u in dict.fromkeys(names) if u not in known and (out['renamed'] or u not in to)]
         hints = _hints(unknown, atlas_regions)
         out['unknown'] = [{'name': u, 'hint': hints.get(u)} for u in unknown]
@@ -468,6 +469,14 @@ def suggest(folder, info):
         labels = {'options': {'lut': 'auto'}, 'reason': f'{reason}, {plural(info["labels"], "label")}'}
         return [{'plot': 'vertexwise', 'atlas': None, 'reason': reason, **(labels if info['labels'] else {})}]
 
+    found = fits(info)
+    # weak matches only add noise next to a good one
+    return [f for score, f in found if score >= found[0][0] / 2][:6]
+
+
+def fits(info):
+    """Every atlas that the names or rows of a table or matrix fit, the best first, with its score.
+    'fit' says it in a few words for the atlas menu."""
     names, n, found = _names(info), info['rows'], []
     for plot, category, atlas, atlas_regions in [(p, *a) for p in plots_for(info) for a in all_atlases(CATEGORIES[p])]:
         score, size = _score(names, atlas_regions) if names else 0, len(atlas_regions)
@@ -480,15 +489,16 @@ def suggest(folder, info):
             reason = f'{known} of {plural(total, "name")} match {atlas}'
             if to: reason += f' ({"all" if len(to) == known else len(to)} after renaming)'
             if known < size: reason += f', which has {size} {unit}'
+            fit = f'all {plural(known, "name")}' if known == total else f'{known} of {total} names'
         elif n == size and not info.get('wide'):
             # below any match by name
             reason = f'{shape}, and {atlas} has {size} {unit}. ' + ('the names do not match' if names else 'there are no names to check')
+            fit = f'{n} rows, by order'
         else: continue
         order = SIZES.get(atlas.rsplit('_', 1)[-1], 0)
-        found.append((-round(score, 6), order, {'plot': plot, 'atlas': atlas, 'category': category, 'reason': reason}))
+        found.append((-round(score, 6), order, {'plot': plot, 'atlas': atlas, 'category': category, 'reason': reason, 'fit': fit}))
     found.sort(key=lambda f: f[:2])
-    # weak matches only add noise next to a good one
-    return [f[2] for f in found if f[0] <= found[0][0] / 2][:6]
+    return [(-score, f) for score, _, f in found]
 
 
 def summary(info):

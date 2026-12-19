@@ -28,74 +28,95 @@
   </header>
 
   <main>
-    <form id="side" autocomplete="off">
-      <section>
-        <h2>data</h2>
-        <div id="start">
-          <label id="drop">
-            <input id="file" type="file" multiple>
-            <span>drop a file here, or <u>choose one</u></span>
-            <small>table or matrix (csv, tsv, xlsx, npy), volume (nii), surface values (gii, left and right together)</small>
-          </label>
-          <p>or try an example</p>
-          <ul id="samples"></ul>
-          <p><button id="no-data" type="button" class="link">draw an atlas without data</button></p>
-        </div>
-        <div id="loaded" hidden>
-          <p id="file-names"></p>
-          <p id="file-summary" class="quiet"></p>
-          <label id="column-field" class="field" hidden><span>values</span><select id="column"></select></label>
-          <label id="add-field" hidden>
-            <input id="add" type="file" multiple accept=".gii,.gz">
-            <span><u>add surface files</u></span>
-          </label>
-          <p><button id="reset" type="button" class="link">use another file</button></p>
-        </div>
-        <p id="upload-message" role="status"></p>
-        <p id="privacy" class="quiet" hidden></p>
-      </section>
-
-      <section id="plot-section" hidden>
-        <h2>plot</h2>
-        <div id="suggestions"></div>
-        <label class="field"><span>type</span><select id="plot"></select></label>
-        <label id="atlas-field" class="field"><span>atlas</span><select id="atlas"></select></label>
-        <details id="atlas-names"><summary></summary><a id="template" download>download a csv with these names</a><ul></ul></details>
-        <div id="match" role="status"></div>
-      </section>
-
-      <section id="options-section" hidden>
-        <h2>options</h2>
-        <div id="controls"></div>
-        <details id="more"><summary>more options</summary><div id="more-controls"></div></details>
-        <p><button id="defaults" type="button" class="link">back to defaults</button></p>
-      </section>
-
-      <div id="actions" hidden>
-        <button id="render" type="submit">plot</button>
-        <button id="cancel" type="button" hidden>cancel</button>
-        <span id="progress" role="status"></span>
-      </div>
-    </form>
-
-    <div id="result">
-      <div id="tabs" role="tablist" hidden>
-        <button id="tab-figure" role="tab" type="button" aria-controls="figure" aria-selected="true">figure</button>
-        <button id="tab-scene" role="tab" type="button" aria-controls="scene" aria-selected="false">3d view</button>
-        <span id="stale" hidden>the options have changed since this figure</span>
-        <a id="download" download="figure.png">download png</a>
-      </div>
-      <p id="error" role="alert" hidden></p>
-      <div id="figure" role="tabpanel" aria-labelledby="tab-figure"><p class="quiet">the figure will be shown here.</p></div>
-      <div id="scene" role="tabpanel" aria-labelledby="tab-scene" hidden></div>
-      <ul id="warnings"></ul>
-      <section id="code-section" hidden>
-        <h2>python code</h2>
-        <button id="copy" type="button" class="link">copy</button>
-        <p class="quiet">this is the code that drew the figure. run it next to your file to get the same one.</p>
-        <pre><code id="code"></code></pre>
-      </section>
+    <div id="start">
+      <h2 class="title">brain figures from your own data</h2>
+      <p>no programming: three steps, and every figure comes with the python code that drew it.</p>
+      <ol class="intro">
+        <li><span class="num">1</span><span><b>your file</b><small>values per region or tract, a matrix, a NIfTI map, or values on the surface</small></span></li>
+        <li><span class="num">2</span><span><b>what to draw</b><small>the type of plot and the atlas that fit your names, suggested for you</small></span></li>
+        <li><span class="num">3</span><span><b>how it looks</b><small>views, colors and style, then download the figure</small></span></li>
+      </ol>
+      <label id="drop">
+        <input id="file" type="file" multiple>
+        <span>drop a file here, or <u>choose one</u></span>
+        <small>table or matrix (csv, tsv, xlsx, npy), volume (nii), surface values (gii, left and right together)</small>
+        <small id="privacy" hidden></small>
+      </label>
+      <p id="upload-message" role="status"></p>
+      <p class="center"><button id="no-data" type="button" class="link">no file? draw an atlas without data</button></p>
+      <h3>or start from an example</h3>
+      <ul id="samples"></ul>
     </div>
+
+    <form id="work" autocomplete="off" hidden>
+      <ol id="steps">
+        <li class="step">
+          <span class="num">1</span>
+          <div>
+            <p class="head"><b>your file</b><button id="reset" type="button" class="link">use another file</button></p>
+            <p id="file-names"></p>
+            <p id="file-summary" class="quiet"></p>
+            <p id="file-message" role="status"></p>
+            <label id="column-field" class="field" hidden><span>values</span><select id="column"></select></label>
+            <label id="add-field" hidden>
+              <input id="add" type="file" multiple accept=".gii,.gz">
+              <span><u>add surface files</u></span>
+            </label>
+          </div>
+        </li>
+        <li class="step">
+          <span class="num">2</span>
+          <div>
+            <p class="head"><b>what to draw</b><button id="plot-toggle" type="button" class="link" aria-expanded="false" aria-controls="plot-editor">change</button></p>
+            <p id="plot-summary"></p>
+            <div id="plot-editor" hidden>
+              <p id="problem" class="bad" hidden></p>
+              <label class="field"><span>type</span><select id="plot"></select></label>
+              <label id="atlas-field" class="field"><span>atlas</span><select id="atlas"></select></label>
+              <p id="reason" class="quiet"></p>
+              <details id="atlas-names"><summary></summary><a id="template" download>download a csv with these names</a><ul></ul></details>
+              <div id="match" role="status"></div>
+            </div>
+          </div>
+        </li>
+        <li class="step now">
+          <span class="num">3</span>
+          <div>
+            <p class="head"><b>how it looks</b></p>
+            <p class="quiet">the options under the figure</p>
+          </div>
+        </li>
+      </ol>
+
+      <div id="result">
+        <div id="tabs" role="tablist" hidden>
+          <button id="tab-figure" role="tab" type="button" aria-controls="figure" aria-selected="true">figure</button>
+          <button id="tab-scene" role="tab" type="button" aria-controls="scene" aria-selected="false">3d view</button>
+          <button id="tab-code" role="tab" type="button" aria-controls="code-panel" aria-selected="false">python code</button>
+          <span id="stale" hidden>the options have changed since this figure</span>
+          <a id="download" download="figure.png">download png</a>
+        </div>
+        <p id="error" role="alert" hidden></p>
+        <div id="figure" role="tabpanel" aria-labelledby="tab-figure"><p class="quiet">the figure will be shown here.</p></div>
+        <div id="scene" role="tabpanel" aria-labelledby="tab-scene" hidden></div>
+        <div id="code-panel" role="tabpanel" aria-labelledby="tab-code" hidden>
+          <p class="quiet">this is the code that drew the figure. run it next to your file to get the same one. <button id="copy" type="button" class="link">copy</button></p>
+          <pre><code id="code"></code></pre>
+        </div>
+        <ul id="warnings"></ul>
+      </div>
+
+      <section id="look" aria-labelledby="look-title">
+        <div id="actions">
+          <h2 id="look-title">3 · how it looks</h2>
+          <button id="defaults" type="button" class="link">back to defaults</button>
+          <span id="progress" role="status"></span>
+          <button id="cancel" type="button" hidden>cancel</button>
+          <button id="render" type="submit">plot</button>
+        </div>
+        <div id="controls"></div>
+      </section>
+    </form>
   </main>
 </body>
 </html>

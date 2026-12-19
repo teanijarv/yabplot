@@ -4,40 +4,37 @@
 
 /* colors of the docs: black and indigo, on white or slate */
 :root {
-  --page: #fff; --text: #212121; --quiet: #666; --line: #ddd; --field: #fff; --code: #f5f5f5;
+  --page: #fff; --ground: #f6f7f9; --text: #212121; --quiet: #666; --line: #ddd; --field: #fff; --code: #f5f5f5;
   --accent: #4051b5; --on-accent: #fff; --error: #b3261e; --warn: #7a5200;
   color-scheme: light;
 }
 [data-theme=dark] {
-  --page: #1e2129; --text: #dfe1e8; --quiet: #9a9eab; --line: #3a3e4a; --field: #262a34; --code: #262a34;
+  --page: #1e2129; --ground: #171920; --text: #dfe1e8; --quiet: #9a9eab; --line: #3a3e4a; --field: #262a34; --code: #262a34;
   --accent: #8c9eff; --on-accent: #14161c; --error: #ff8a80; --warn: #e6b450;
   color-scheme: dark;
 }
 
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
-html, body { height: 100%; margin: 0; }
-body { display: flex; flex-direction: column; background: var(--page); color: var(--text); font: 14px/1.5 Roboto, sans-serif; }
-p, ul { margin: 0 0 8px; padding: 0; }
-ul { list-style: none; }
+html, body { margin: 0; }
+body { display: flex; min-height: 100vh; flex-direction: column; background: var(--page); color: var(--text); font: 14px/1.5 Roboto, sans-serif; }
+p, ul, ol { margin: 0 0 8px; padding: 0; }
+ul, ol { list-style: none; }
 small, .quiet { color: var(--quiet); font-size: 12px; }
 a, .link, u { color: var(--accent); }
 h2 { margin: 0 0 10px; font-size: 14px; font-weight: 500; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
-header { display: flex; flex: none; align-items: center; justify-content: space-between; height: 56px; padding: 0 20px; background: #0a0a0a; }
+header { display: flex; flex: none; gap: 12px; align-items: center; justify-content: space-between; min-height: 56px; padding: 0 20px; background: #0a0a0a; }
 /* the logo has wide margins, only its middle is shown */
 h1 { width: 108px; height: 56px; margin: 0; overflow: hidden; }
 h1 img { display: block; height: 62px; margin: -3px 0 0 -42px; }
-nav { display: flex; gap: 20px; }
+nav { display: flex; flex-wrap: wrap; gap: 2px 20px; justify-content: flex-end; }
 nav a, nav button { padding: 0; border: 0; background: none; color: #ddd; font: inherit; text-decoration: none; cursor: pointer; }
 nav a:hover, nav button:hover { color: #fff; text-decoration: underline; }
 
-main { display: grid; flex: 1; grid-template-columns: 340px minmax(0, 1fr); min-height: 0; }
-#side { overflow-y: auto; border-right: 1px solid var(--line); }
-#suggestions { margin-bottom: 12px; }
-#side section { padding: 16px 20px; border-bottom: 1px solid var(--line); }
-#result { overflow-y: auto; padding: 16px 24px; }
+main { flex: 1; padding: 28px 24px 48px; }
+main.working { padding: 14px 20px 28px; background: var(--ground); }
 
 button { font: inherit; cursor: pointer; }
 .link { padding: 0; border: 0; background: none; text-align: left; }
@@ -45,71 +42,115 @@ button { font: inherit; cursor: pointer; }
 input, select { font: inherit; color: inherit; }
 input[type=number], input[type=text], select { width: 100%; height: 28px; padding: 0 6px; border: 1px solid var(--line); border-radius: 2px; background: var(--field); }
 input[type=checkbox], input[type=radio] { accent-color: var(--accent); margin: 0; }
-input[type=checkbox] { justify-self: start; }
-input[type=color] { width: 44px; height: 28px; padding: 2px; border: 1px solid var(--line); border-radius: 2px; background: var(--field); }
+input[type=color] { flex: none; width: 44px; height: 28px; padding: 2px; border: 1px solid var(--line); border-radius: 2px; background: var(--field); }
+.bad, #error { color: var(--error); }
+.warn { color: var(--warn); }
+summary { color: var(--accent); cursor: pointer; }
+.num { display: grid; flex: none; place-items: center; width: 26px; height: 26px; border: 1px solid var(--accent); border-radius: 50%;
+       background: var(--accent); color: var(--on-accent); font-weight: 500; }
 
-#drop { display: block; margin-bottom: 14px; padding: 18px 14px; border: 1px dashed var(--quiet); border-radius: 2px; cursor: pointer; }
-#drop small { display: block; margin-top: 6px; }
+/* the first page: what the app does, a file, or an example */
+#start { display: flex; flex-direction: column; gap: 18px; max-width: 940px; margin: 0 auto; }
+#start p { margin: 0; }
+.title { margin: 0 0 -12px; font-size: 26px; font-weight: 500; }
+.intro { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; margin: 0; }
+.intro li { display: flex; gap: 10px; }
+.intro li:not(:first-child) .num { background: none; color: var(--accent); }
+.intro b, .head b { font-weight: 500; }
+.intro small { display: block; }
+#drop { display: flex; flex-direction: column; gap: 6px; align-items: center; justify-content: center; min-height: 150px; padding: 20px;
+        border: 1px dashed var(--quiet); border-radius: 2px; text-align: center; cursor: pointer; }
+#drop > span { font-size: 16px; }
 #drop.over, #drop:hover { border-color: var(--accent); }
 #drop input, #add { position: absolute; width: 1px; height: 1px; opacity: 0; }
 #drop:focus-within { outline: 2px solid var(--accent); }
-#add-field { display: block; margin-bottom: 8px; cursor: pointer; }
-#samples { margin-bottom: 14px; }
-#samples li { display: flex; gap: 8px; align-items: baseline; }
-#file-names { margin: 0; font-family: 'Roboto Mono', monospace; font-size: 13px; overflow-wrap: anywhere; }
+#upload-message:empty { display: none; }
+.center { text-align: center; }
+#start h3 { margin: 0 0 -8px; font-size: 14px; font-weight: 500; }
+#samples { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; margin: 0; }
+#samples button { display: flex; flex-direction: column; gap: 2px; width: 100%; height: 100%; padding: 6px 8px 8px; border: 1px solid var(--line);
+                  border-radius: 2px; background: var(--page); color: var(--text); text-align: left; }
+#samples button:hover { border-color: var(--accent); }
+#samples button:not(:has(img)) { justify-content: center; border-style: dashed; }
+/* yabplot's figures are transparent with black text, so they are always shown on white */
+#samples img { width: 100%; aspect-ratio: 2.4; margin-bottom: 4px; object-fit: contain; background: #fff; }
+#samples b { color: var(--accent); font-weight: 500; }
 
-/* label on the left, yabplot's own parameter name under it */
-.field { display: grid; grid-template-columns: 118px minmax(0, 1fr); gap: 2px 10px; align-items: center; margin-bottom: 8px; }
-.field > span { line-height: 1.25; }
-.field code { display: block; color: var(--quiet); font: 11px 'Roboto Mono', monospace; overflow-wrap: anywhere; }
-.row { display: flex; gap: 6px; align-items: center; }
-.row label, .views label, .choice { display: flex; gap: 6px; align-items: center; }
-.views { display: grid; grid-template-columns: 1fr 1fr; grid-column: 1 / -1; gap: 2px 8px; margin: 2px 0 6px; font-size: 13px; }
-.strip { display: flex; height: 6px; margin-top: 4px; }
-.strip i { flex: 1; }
-.stack { display: grid; gap: 6px; }
-
-.choice { align-items: flex-start; margin-bottom: 8px; cursor: pointer; }
-.choice input { margin-top: 4px; }
-.choice small { display: block; }
+/* with a file: the steps, the figure, and how it looks */
+#work { display: flex; flex-direction: column; gap: 12px; max-width: 1240px; margin: 0 auto; }
+#steps { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-start; margin: 0; }
+.step { display: flex; flex: 1 1 280px; gap: 10px; padding: 10px 14px; border: 1px solid var(--line); border-radius: 2px; background: var(--page); }
+.step > div { flex: 1; min-width: 0; }
+.step .num { width: 24px; height: 24px; font-size: 13px; }
+.step.now { border-color: var(--accent); }
+.step.now .num { background: none; color: var(--accent); }
+.step p { margin: 0; font-size: 13px; }
+.step .head { display: flex; justify-content: space-between; gap: 8px; font-size: 14px; }
+#file-names { font-family: 'Roboto Mono', monospace; overflow-wrap: anywhere; }
+#file-message:empty { display: none; }
+#column-field, #add-field { margin: 8px 0 0; }
+#add-field { display: block; cursor: pointer; }
+#plot-editor { margin-top: 10px; }
+#plot-editor .field { grid-template-columns: 54px minmax(0, 1fr); }
+#reason { margin: -2px 0 8px; }
 #atlas-names { margin-bottom: 10px; font-size: 13px; }
 #atlas-names a { display: block; margin-top: 4px; }
 #match ul, #atlas-names ul { max-height: 160px; margin: 4px 0 8px; overflow-y: auto; font: 12px/1.6 'Roboto Mono', monospace; }
+#match p { margin-bottom: 6px; }
 #match p, #match details { font-size: 13px; }
 .rename { margin-bottom: 10px; padding: 10px 12px; border: 1px solid var(--accent); border-radius: 2px; font-size: 13px; }
 .rename ul { margin-top: 6px; }
 .rename button { height: 28px; padding: 0 14px; border: 1px solid var(--accent); border-radius: 2px; background: var(--accent); color: var(--on-accent); }
-summary { color: var(--accent); cursor: pointer; }
-#more > summary { margin-bottom: 10px; }
-.bad, #error { color: var(--error); }
-.warn { color: var(--warn); }
 
-#actions { position: sticky; bottom: 0; display: flex; gap: 12px; align-items: center; padding: 12px 20px; border-top: 1px solid var(--line); background: var(--page); }
-#actions button { height: 32px; padding: 0 18px; border: 1px solid var(--accent); border-radius: 2px; background: var(--accent); color: var(--on-accent); }
-#actions #cancel { background: none; color: var(--accent); }
-#actions button:disabled { opacity: .45; cursor: default; }
-#progress { color: var(--quiet); font-size: 13px; }
+.field { display: grid; grid-template-columns: 88px minmax(0, 1fr); gap: 2px 10px; align-items: center; }
+.field > span { line-height: 1.25; }
+.row { display: flex; gap: 6px; align-items: center; }
+.tick { display: flex; gap: 7px; align-items: center; min-height: 26px; }
+.strip { display: flex; height: 6px; margin-top: 4px; }
+.strip i { flex: 1; }
+.stack { display: grid; gap: 6px; }
+.indent { padding-left: 23px; }
 
-#tabs { display: flex; gap: 18px; align-items: baseline; margin-bottom: 12px; border-bottom: 1px solid var(--line); }
-#tabs button { padding: 0 0 6px; border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px; background: none; color: var(--quiet); }
+#result { padding: 0 16px 14px; border: 1px solid var(--line); border-radius: 2px; background: var(--page); }
+#result > p.quiet, #figure > p { margin: 14px 0 0; }
+#tabs { display: flex; flex-wrap: wrap; gap: 18px; align-items: baseline; margin-bottom: 12px; padding-top: 12px; border-bottom: 1px solid var(--line); }
+#tabs button { padding: 0 0 8px; border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px; background: none; color: var(--quiet); }
 #tabs button[aria-selected=true] { border-color: var(--accent); color: var(--text); }
 #tabs #download { margin-left: auto; }
 #stale { color: var(--warn); font-size: 13px; }
-/* yabplot's figures are transparent with black text, so they are always shown on white */
-#figure img { display: block; max-width: 100%; max-height: 70vh; margin: 0 auto; }
-#figure.drawn, #scene { padding: 12px; border: 1px solid var(--line); background: #fff; }
+#error { margin: 12px 0 0; }
+#figure img { display: block; max-width: 100%; max-height: 56vh; margin: 0 auto; }
+#figure.drawn, #scene { padding: 12px; background: #fff; }
 #scene { color: #666; }
-#scene canvas { display: block; width: 100%; height: 62vh; touch-action: none; }
+#scene canvas { display: block; width: 100%; height: 56vh; touch-action: none; }
 #scene p { margin: 0; font-size: 12px; }
 #scene .row { gap: 14px; margin-bottom: 8px; }
 #scene .link { color: #4051b5; font-size: 13px; }
-#warnings { margin-top: 10px; color: var(--warn); font-size: 13px; }
-
-#code-section { position: relative; margin-top: 20px; }
-#code-section .quiet { margin-bottom: 8px; }
-#copy { position: absolute; top: 0; right: 0; }
+#code-panel .quiet { margin-bottom: 8px; }
+#warnings { margin: 10px 0 0; color: var(--warn); font-size: 13px; }
 pre { margin: 0; padding: 12px 14px; overflow-x: auto; background: var(--code); font: 13px/1.6 'Roboto Mono', monospace; }
 code { font-family: 'Roboto Mono', monospace; }
+
+#look { padding: 12px 16px 18px; border: 1px solid var(--accent); border-radius: 2px; background: var(--page); }
+#actions { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin-bottom: 14px; }
+#actions h2 { margin: 0 auto 0 0; }
+#actions button:not(.link) { height: 36px; padding: 0 24px; border: 1px solid var(--accent); border-radius: 2px; background: var(--accent); color: var(--on-accent); }
+#actions #cancel { background: none; color: var(--accent); }
+#actions button:disabled { opacity: .45; cursor: default; }
+#progress { color: var(--quiet); font-size: 13px; }
+#controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 18px 28px; align-items: start; }
+fieldset { display: flex; flex-direction: column; gap: 8px; min-width: 0; margin: 0; padding: 0; border: 0; }
+legend { padding: 0 0 4px; color: var(--accent); font-weight: 500; }
+.seg { display: flex; flex-wrap: wrap; }
+.seg button, .presets button { height: 28px; padding: 0 9px; border: 1px solid var(--line); background: var(--field); color: var(--text); }
+.seg button + button { margin-left: -1px; }
+.seg button:first-child { border-radius: 2px 0 0 2px; }
+.seg button:last-child { border-radius: 0 2px 2px 0; }
+.presets { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; margin-bottom: 4px; }
+.presets button { border-radius: 2px; }
+[aria-pressed=true] { position: relative; border-color: var(--accent) !important; background: var(--accent) !important; color: var(--on-accent) !important; }
+.boxes { display: grid; grid-template-columns: 1fr 1fr; gap: 0 8px; }
+.boxes label { display: flex; gap: 7px; align-items: center; min-height: 24px; }
 
 /* the page about atlases and licences */
 main.text { display: block; padding: 20px 32px 40px; overflow-y: auto; }
@@ -124,8 +165,7 @@ main.text { display: block; padding: 20px 32px 40px; overflow-y: auto; }
 .text th:nth-child(2) { width: 32%; }
 .text blockquote { margin: 0; padding-left: 12px; border-left: 3px solid var(--line); color: var(--quiet); }
 
-@media (max-width: 800px) {
-  html, body { height: auto; }
-  main { display: block; }
-  #side { border-right: 0; }
+@media (max-width: 600px) {
+  main, main.working { padding: 14px 16px 28px; }
+  #samples { grid-template-columns: 1fr 1fr; }
 }

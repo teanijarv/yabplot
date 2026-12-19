@@ -149,6 +149,13 @@ CONTROLS = {
     ],
 }
 
+# rough seconds of a figure in the app's image with 2 cores (as on SciLifeLab Serve), measured 2026-12-19, for the
+# time shown before plotting: a start, then each view, more with labels. tracts by the size of the atlas. the page
+# corrects them by how long its own figures took
+SECONDS = {'start': {'cortical': 4, 'subcortical': 2, 'connectome': 2, 'voxelwise': 4, 'vertexwise': 2.5, 'tracts': 4},
+           'view': {'cortical': 1.1, 'subcortical': 0.9, 'connectome': 0.9, 'voxelwise': 0.9, 'vertexwise': 1},
+           'tracts': {'tiny': 4.5, 'small': 7, 'medium': 15, 'large': 24}, 'labels': 1.5, 'scene': 4}
+
 # settings of the steps before the plot
 SOURCE_CONTROLS = {
     'surface': [

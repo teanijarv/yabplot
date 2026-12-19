@@ -104,8 +104,10 @@ def describe_upload(folder, names):
     suggestions = [] if info.get('needs') else detect.suggest(folder, info)
     # without a suggestion, the plot and atlas that the file looks closest to
     closest = {} if suggestions or info.get('needs') else detect.no_suggestion(info)
+    # every atlas the names fit, for the atlas menu
+    fits = [f for _, f in detect.fits(info)] if suggestions and info['kind'] not in ('nifti', 'gifti') else []
     return {'upload': folder.name, 'files': names, 'kind': info['kind'], 'summary': detect.summary(info),
-            'plots': detect.plots_for(info), 'columns': info.get('value_columns', []), 'suggestions': suggestions,
+            'plots': detect.plots_for(info), 'columns': info.get('value_columns', []), 'suggestions': suggestions, 'fits': fits,
             'builtin_mesh': bool(info.get('builtin_mesh')), 'needs': info.get('needs'),
             'problem': closest.get('problem'), 'closest': {k: closest[k] for k in ('plot', 'atlas', 'category')} if 'plot' in closest else None}
 
@@ -131,7 +133,9 @@ def get_options():
     return {**options.describe(), 'atlases': offered, 'categories': options.CATEGORIES,
             'online': app.state.online, 'max_upload': limits()['max_upload'], 'keep': limits()['keep'],
             'default_atlas': options.DEFAULT_ATLAS, 'types': detect.TYPES, 'version': yab.__version__,
-            'samples': [{'name': n, 'text': text} for n, (_, text) in SAMPLES.items()]}
+            'seconds': options.SECONDS,
+            'samples': [{'name': n, 'text': text, 'picture': (HERE / 'static' / f'pictures/{n}.png').exists()}
+                        for n, (_, text) in SAMPLES.items()]}
 
 
 @app.post('/api/upload')

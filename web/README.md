@@ -30,7 +30,7 @@ not included: custom atlases, a background brain from a mask (`load_nii_as_mesh`
 - `detect.py` reads the file and compares it with every atlas, using the region names in `atlases.json`
 - `options.py` lists the controls of each plot and writes the python code. defaults are read from the yabplot functions
 - `jobs.py` runs that code in a separate process (`render.py`), one at a time
-- `app.py` is the server, `static/` the page, `samples.py` makes the example files
+- `app.py` is the server, `static/` the page, `samples.py` makes the example files and the pictures of them on the first page (`static/pictures/`)
 - `static/licences.html` gives the licence of every atlas and what to cite, from yabplot-data's `licenses/`
 
 a render counts as failed if the graphics card was reset or an atlas file could not be loaded, as parts of the figure can be missing then.
@@ -45,6 +45,7 @@ uploads and figures are kept in a temporary folder. a render deletes its copy of
 uv run --project web pytest web/tests     # tests
 uv run --project web playwright install chromium   # once, for the test of the 3D view (skipped without it)
 uv run --project web web/atlases.py       # rebuild atlases.json after a change of yabplot's registry
+uv run --project web web/samples.py       # draw the pictures of the examples again, after a change of yabplot's look
 ```
 
 `.github/workflows/web-tests.yml` runs these tests on GitHub for every change of `web/` or `yabplot/`.
@@ -52,8 +53,9 @@ uv run --project web web/atlases.py       # rebuild atlases.json after a change 
 ### for a yabplot release
 
 1. if the atlas registry changed: run `atlases.py` and commit `atlases.json` before the release, so that the image of the release has the right names. a new atlas also needs its line in `static/licences.html` (the tests fail without it)
-2. the web tests pass on the release commit
-3. after the release: `web-image.yml` built and published `ghcr.io/teanijarv/yabplot-web` with the version, the app on Serve is set to that tag (its settings, "Image", then "Update"), and the online page draws an example
+2. if the look of yabplot's figures changed: run `samples.py` and commit the pictures in `static/pictures/`
+3. the web tests pass on the release commit
+4. after the release: `web-image.yml` built and published `ghcr.io/teanijarv/yabplot-web` with the version, the app on Serve is set to that tag (its settings, "Image", then "Update"), and the online page draws an example
 
 `static/vendor/` holds three.js 0.180.0 (MIT) and `static/fonts/` Roboto and Roboto Mono (OFL), so the page needs no other servers.
 
