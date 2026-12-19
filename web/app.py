@@ -33,10 +33,10 @@ from samples import SAMPLES
 
 HERE = Path(__file__).parent
 LOGO = HERE.parent / 'docs' / 'assets' / 'yabplot_logo.png'
-KEEP = 60 * 60  # seconds without use before files are deleted
-# a public server is shared and has no graphics card: renders take longer and others wait
-LIMITS = {'local': {'max_upload': 500e6, 'timeout': 20 * 60, 'max_waiting': None},
-          'online': {'max_upload': 100e6, 'timeout': 5 * 60, 'max_waiting': 5}}
+# a public server is shared and has no graphics card: renders take longer and others wait.
+# keep: seconds without use before files are deleted, as visitors' files should not stay long
+LIMITS = {'local': {'max_upload': 500e6, 'timeout': 20 * 60, 'max_waiting': None, 'keep': 60 * 60},
+          'online': {'max_upload': 100e6, 'timeout': 5 * 60, 'max_waiting': 5, 'keep': 15 * 60}}
 
 
 def limits():
@@ -57,11 +57,12 @@ async def lifespan(app):
     app.state.queue = Queue(root / 'jobs', timeout=limits()['timeout'], max_waiting=limits()['max_waiting'])
 
     async def clean_up():
+        keep = limits()['keep']
         while True:
             await asyncio.sleep(60)
-            app.state.queue.forget(KEEP)
+            app.state.queue.forget(keep)
             for folder in app.state.uploads.iterdir():
-                if time.time() - folder.stat().st_mtime > KEEP: shutil.rmtree(folder, ignore_errors=True)
+                if time.time() - folder.stat().st_mtime > keep: shutil.rmtree(folder, ignore_errors=True)
     cleaner = asyncio.create_task(clean_up())
     yield
     cleaner.cancel()
@@ -128,7 +129,7 @@ def get_options():
     offered = {c: [{'name': a, 'regions': len(r)} for _, a, r in all_atlases([c])]
                for c in ('cortical', 'subcortical', 'tracts')}
     return {**options.describe(), 'atlases': offered, 'categories': options.CATEGORIES,
-            'online': app.state.online, 'max_upload': limits()['max_upload'],
+            'online': app.state.online, 'max_upload': limits()['max_upload'], 'keep': limits()['keep'],
             'default_atlas': options.DEFAULT_ATLAS, 'types': detect.TYPES, 'version': yab.__version__,
             'samples': [{'name': n, 'text': text} for n, (_, text) in SAMPLES.items()]}
 
@@ -186,6 +187,12 @@ def atlas_template(plot: str, atlas: str, category: str | None = None):
     lines = ['tract,value' if category == 'tracts' else 'region,value'] + [f'{n},' for n in names]
     return Response('\n'.join(lines) + '\n', media_type='text/csv',
                     headers={'Content-Disposition': f'attachment; filename="{atlas}_template.csv"'})
+
+
+@app.delete('/api/upload/{id}')
+def delete_upload(id: str):
+    """Deletes an upload the page no longer needs: another file is used, or the tab is closed."""
+    shutil.rmtree(upload_folder(id))
 
 
 @app.get('/api/upload/{id}/{name}')

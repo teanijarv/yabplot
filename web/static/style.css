@@ -111,6 +111,19 @@ summary { color: var(--accent); cursor: pointer; }
 pre { margin: 0; padding: 12px 14px; overflow-x: auto; background: var(--code); font: 13px/1.6 'Roboto Mono', monospace; }
 code { font-family: 'Roboto Mono', monospace; }
 
+/* the page about atlases and licences */
+main.text { display: block; padding: 20px 32px 40px; overflow-y: auto; }
+.text > * { max-width: 900px; }
+.text h2 { font-size: 18px; }
+.text h3 { margin: 24px 0 8px; font-size: 14px; font-weight: 500; }
+.text .list { padding-left: 18px; list-style: disc; }
+.text table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 13px; }
+.text th, .text td { padding: 5px 14px 5px 0; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+.text th { color: var(--quiet); font-weight: 400; }
+.text th:first-child { width: 32%; }
+.text th:nth-child(2) { width: 32%; }
+.text blockquote { margin: 0; padding-left: 12px; border-left: 3px solid var(--line); color: var(--quiet); }
+
 @media (max-width: 800px) {
   html, body { height: auto; }
   main { display: block; }

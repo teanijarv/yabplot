@@ -1,5 +1,6 @@
 import inspect
 import io
+import re
 import time
 from pathlib import Path
 
@@ -76,7 +77,8 @@ def test_subcortical_connectome_has_region_names(tmp_path):
 
 
 def test_render_is_the_same_as_in_python(tmp_path):
-    """Verify the way from an upload to the figure, with an Excel file and names that are renamed."""
+    """Verify the way from an upload to the figure, with an Excel file and names that are renamed, and that the
+    data is deleted: its copy when the render ends, the upload when the page asks."""
     path = tmp_path / 'values.xlsx'
     pd.DataFrame({'region': ['Left Thalamus', 'Right-Putamen'], 'value': [1, 2]}).to_excel(path, index=False)
     with TestClient(web.app) as client:
@@ -88,6 +90,9 @@ def test_render_is_the_same_as_in_python(tmp_path):
             job = client.get(f"/api/jobs/{job['id']}").json()
         assert job['state'] == 'done', job['error']
         (tmp_path / 'app.png').write_bytes(client.get(f"/api/jobs/{job['id']}/output").content)
+        assert [p.name for p in web.app.state.queue.jobs[job['id']].folder.iterdir()] == ['figure.png']
+        client.delete(f'/api/upload/{upload}')
+        assert client.post('/api/match', json={'upload': upload, 'plot': 'subcortical'}).status_code == 404
     yab.plot_subcortical({'Left-Thalamus': 1, 'Right-Putamen': 2}, atlas='aseg', views=['superior'], cmap='viridis',
                          export_path=str(tmp_path / 'python.png'))
     app, python = mpimg.imread(tmp_path / 'app.png'), mpimg.imread(tmp_path / 'python.png')
@@ -163,3 +168,10 @@ def test_online_leaves_out_heavy_atlases():
     finally:
         web.app.state.online = False
         atlases.hidden.clear()
+
+
+def test_every_atlas_is_on_the_licence_page():
+    """Verify that a new atlas of yabplot gets its licence and what to cite on the page about licences."""
+    page = (Path(web.__file__).parent / 'static' / 'licences.html').read_text()
+    missing = {a for _, a, _ in atlases.all_atlases() if re.sub(r'_(tiny|small|medium|large)$', '', a) not in page}
+    assert not missing, f'add {missing} to static/licences.html'

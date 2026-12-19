@@ -4,6 +4,7 @@ examples/
 examples_/
 docs/tutorials/tutorial_data/
 dev/
+web/docs/
 site/
 tutorial_data/
 test.ipynb

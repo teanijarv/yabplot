@@ -99,26 +99,32 @@ class Queue:
         return job
 
     async def _run(self, job):
-        async with self.slots:
-            if job.state == 'cancelled': return
-            job.state, job.started = 'running', time.time()
-            with open(job.folder / 'log.txt', 'wb') as log:
-                job.process = await asyncio.create_subprocess_exec(
-                    sys.executable, str(RENDER), job.kind, cwd=job.folder, stdout=log, stderr=log,
-                    env={**os.environ, 'MPLBACKEND': 'Agg', 'PYTHONIOENCODING': 'utf-8'})
-                # cancelled while the process was starting
-                if job.state == 'cancelled': job.process.kill()
-                try: await asyncio.wait_for(job.process.wait(), self.timeout)
-                except asyncio.TimeoutError:
-                    job.process.kill()
-                    await job.process.wait()
-                    job.error = f'stopped after {self.timeout // 60} minutes. use a smaller atlas or fewer views.'
-            job.ended = time.time()
-            if job.state == 'cancelled': return
-            job.error = job.error or find_problem(job.kind, job.folder, job.process.returncode)
-            if (job.folder / 'result.json').exists():
-                job.warnings = json.loads((job.folder / 'result.json').read_text())['warnings']
-            job.state = 'failed' if job.error else 'done'
+        try:
+            async with self.slots:
+                if job.state == 'cancelled': return
+                job.state, job.started = 'running', time.time()
+                with open(job.folder / 'log.txt', 'wb') as log:
+                    job.process = await asyncio.create_subprocess_exec(
+                        sys.executable, str(RENDER), job.kind, cwd=job.folder, stdout=log, stderr=log,
+                        env={**os.environ, 'MPLBACKEND': 'Agg', 'PYTHONIOENCODING': 'utf-8'})
+                    # cancelled while the process was starting
+                    if job.state == 'cancelled': job.process.kill()
+                    try: await asyncio.wait_for(job.process.wait(), self.timeout)
+                    except asyncio.TimeoutError:
+                        job.process.kill()
+                        await job.process.wait()
+                        job.error = f'stopped after {self.timeout // 60} minutes. use a smaller atlas or fewer views.'
+                job.ended = time.time()
+                if job.state == 'cancelled': return
+                job.error = job.error or find_problem(job.kind, job.folder, job.process.returncode)
+                if (job.folder / 'result.json').exists():
+                    job.warnings = json.loads((job.folder / 'result.json').read_text())['warnings']
+                job.state = 'failed' if job.error else 'done'
+        finally:
+            # the copy of the data goes when the render ends, only the figure or 3D scene stays
+            for path in job.folder.iterdir():
+                if not (job.state == 'done' and path.name == OUTPUT[job.kind]):
+                    shutil.rmtree(path) if path.is_dir() else path.unlink()
 
     def cancel(self, job):
         if job.state not in ('queued', 'running'): return

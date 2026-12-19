@@ -11,3 +11,4 @@
 **/*.egg-info
 web/.venv
 web/tests
+web/docs

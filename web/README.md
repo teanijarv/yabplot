@@ -2,8 +2,6 @@
 
 a local web app for [yabplot](https://teanijarv.github.io/yabplot/): upload a file, get a suggested plot, change its options, and download the figure. yabplot draws everything, the browser only shows the result. every figure comes with the python code that made it.
 
-why it is built this way and what is still open: [docs/overview.md](docs/overview.md) and [docs/next.md](docs/next.md).
-
 ## run
 
 needs [uv](https://docs.astral.sh/uv/). from the root of the repo:
@@ -33,12 +31,13 @@ not included: custom atlases, a background brain from a mask (`load_nii_as_mesh`
 - `options.py` lists the controls of each plot and writes the python code. defaults are read from the yabplot functions
 - `jobs.py` runs that code in a separate process (`render.py`), one at a time
 - `app.py` is the server, `static/` the page, `samples.py` makes the example files
+- `static/licences.html` gives the licence of every atlas and what to cite, from yabplot-data's `licenses/`
 
 a render counts as failed if the graphics card was reset or an atlas file could not be loaded, as parts of the figure can be missing then.
 
 the 3D view is yabplot's scene exported with `export_gltf` and shown with three.js, lit and shaded as in the figure. there is no 3D view for voxelwise plots, as the export loses the order in which their layers are drawn.
 
-uploads and figures are kept in a temporary folder. they are deleted after an hour without use, and when the server stops.
+uploads and figures are kept in a temporary folder. a render deletes its copy of the data when it ends, and the page deletes the upload when another file is used or the tab is closed. what is left is deleted after an hour without use (15 minutes online), and when the server stops.
 
 ## development
 
@@ -52,7 +51,7 @@ uv run --project web web/atlases.py       # rebuild atlases.json after a change 
 
 ### for a yabplot release
 
-1. if the atlas registry changed: run `atlases.py` and commit `atlases.json` before the release, so that the image of the release has the right names
+1. if the atlas registry changed: run `atlases.py` and commit `atlases.json` before the release, so that the image of the release has the right names. a new atlas also needs its line in `static/licences.html` (the tests fail without it)
 2. the web tests pass on the release commit
 3. after the release: `web-image.yml` built and published `ghcr.io/teanijarv/yabplot-web` with the version, the app on Serve is set to that tag (its settings, "Image", then "Update"), and the online page draws an example
 
@@ -60,7 +59,7 @@ uv run --project web web/atlases.py       # rebuild atlases.json after a change 
 
 ## online
 
-`--online` gives the limits of a public server: no atlases whose figure takes over 2 minutes without a graphics card (`bundleseg_large`, `xtract_large`, `hcp1065_small` and `hcp1065_medium`, see `HEAVY` in `atlases.py`), uploads up to 100 MB, renders stopped after 5 minutes, at most 5 waiting, and a note on the page that files are deleted after an hour.
+`--online` gives the limits of a public server: no atlases whose figure takes over 2 minutes without a graphics card (`bundleseg_large`, `xtract_large` and all `hcp1065`, see `HEAVY` in `atlases.py`), uploads up to 100 MB, renders stopped after 5 minutes, at most 5 waiting, files deleted after 15 minutes without use, and a note on the page that says so.
 
 `Dockerfile` runs the app like that, with the atlases inside the image. from the root of the repo:
 
@@ -69,6 +68,6 @@ docker build -f web/Dockerfile -t yabplot-web .
 docker run -p 8000:8000 yabplot-web     # then open http://localhost:8000
 ```
 
-it runs as user 1000 on port 8000 and starts with `start-script.sh`, as SciLifeLab Serve asks. the script starts a virtual screen (Xvfb) for VTK before the app: without it, VTK draws through EGL, where PyVista replaces yabplot's FXAA with SSAA, which takes twice as long and shows a warning under every figure. without a graphics card a figure takes 6-20 s on 2 cores and up to 3.4 GB of memory, tract figures 30 s to 2 minutes (more in [docs/overview.md](docs/overview.md)). a render that runs out of memory is stopped, and the server keeps running.
+it runs as user 1000 on port 8000 and starts with `start-script.sh`, as SciLifeLab Serve asks. the script starts a virtual screen (Xvfb) for VTK before the app: without it, VTK draws through EGL, where PyVista replaces yabplot's FXAA with SSAA, which takes twice as long and shows a warning under every figure. without a graphics card a figure takes 6-20 s on 2 cores and up to 3.4 GB of memory, tract figures 30 s to 2 minutes. a render that runs out of memory is stopped, and the server keeps running.
 
 `.github/workflows/web-image.yml` builds the image for Intel/AMD, checks that it draws figures with 2 cores and 4 GB, and publishes it as `ghcr.io/teanijarv/yabplot-web`: tagged with the version and `latest` for a release, `web-app` for a push to that branch, and the commit (`sha-1234abc`) for both. Serve does not fetch an image again under a tag it has run before, so it is given the version or the commit.

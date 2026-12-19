@@ -34,6 +34,8 @@ async function api(path, options = {}) {
   return body
 }
 const post = (path, data) => api(path, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data)})
+// keepalive: the request still goes out when the tab is closing
+const quietly = (path, method) => api(path, {method, keepalive: true}).catch(() => {})
 
 // ---------- data ----------
 
@@ -41,7 +43,9 @@ async function load(request, text, draw = false) {
   $('upload-message').className = 'quiet'
   $('upload-message').textContent = text
   try {
+    const old = file
     file = await request
+    if (old) quietly(`upload/${old.upload}`, 'DELETE')
     $('upload-message').textContent = ''
     drawNext = draw
     showFile()
@@ -353,7 +357,13 @@ async function render() {
     if (now !== shown) return
     if (result.state === 'cancelled') { $('progress').textContent = 'cancelled'; return }
     if (result.state === 'failed') return setError(result.error, render)
-    const url = `api/jobs/${result.id}/output`
+    // kept in the page, as the server deletes it after a while
+    const response = await fetch(`api/jobs/${result.id}/output`)
+    if (!response.ok) throw new Error('the figure could not be loaded. render it again.')
+    const figure = await response.blob()
+    if (now !== shown) return
+    URL.revokeObjectURL($('download').href)
+    const url = URL.createObjectURL(figure)
     $('figure').className = 'drawn'
     $('figure').replaceChildren(el('img', {src: url, alt: `${request.plot} plot${request.atlas ? ` of ${request.atlas}` : ''}`}))
     $('download').href = url
@@ -420,13 +430,15 @@ showTheme()
 $('file').onchange = e => upload(e.target.files)
 $('add').onchange = e => upload(e.target.files, file.upload)
 $('no-data').onclick = () => { file = null; $('upload-message').textContent = ''; showFile() }
-$('reset').onclick = () => {
+function startOver() {
   clearResult()
+  if (file) quietly(`upload/${file.upload}`, 'DELETE')
   file = null
   matchKey = null
   $('start').hidden = false
   $('loaded').hidden = $('plot-section').hidden = $('options-section').hidden = $('actions').hidden = true
 }
+$('reset').onclick = startOver
 $('column').onchange = e => { chosen.column = Number(e.target.value); changed() }
 $('plot').onchange = e => {
   const fitting = file?.suggestions.find(s => s.plot === e.target.value)
@@ -454,6 +466,18 @@ $('copy').onclick = async () => {
   setTimeout(() => { $('copy').textContent = 'copy' }, 1500)
 }
 
+// a closed tab leaves nothing behind: its render is stopped and its file deleted
+addEventListener('pagehide', () => {
+  if (job) quietly(`jobs/${job.id}`, 'DELETE')
+  if (file) quietly(`upload/${file.upload}`, 'DELETE')
+})
+// back to the page from another one, but its file was deleted on the way out
+addEventListener('pageshow', e => {
+  if (!e.persisted || !file) return
+  startOver()
+  $('upload-message').textContent = 'the file was deleted when you left the page. choose it again.'
+})
+
 // a file can be dropped anywhere on the page
 addEventListener('dragover', e => { e.preventDefault(); $('drop').classList.add('over') })
 addEventListener('dragleave', e => { if (!e.relatedTarget) $('drop').classList.remove('over') })
@@ -463,8 +487,8 @@ try {
   opts = await api('options')
   $('file').accept = opts.types.join(',') + ',.gz'
   $('privacy').hidden = !opts.online
-  $('privacy').textContent = `files up to ${opts.max_upload / 1e6} MB. they are kept on this server while you work, and deleted `
-    + 'after an hour. do not upload anything that could identify a person.'
+  $('privacy').textContent = `files up to ${opts.max_upload / 1e6} MB. they are deleted when you close the page, or after `
+    + `${opts.keep / 60} minutes without use. do not upload anything that could identify a person.`
   $('samples').replaceChildren(...opts.samples.map(s => el('li', {},
     el('button', {type: 'button', class: 'link', onclick: () => load(api(`sample/${encodeURIComponent(s.name)}`, {method: 'POST'}), 'making the example ...', true)}, s.name),
     el('small', {}, s.text))))
