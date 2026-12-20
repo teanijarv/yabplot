@@ -133,7 +133,7 @@ SCENE_PAGE = """<script type="importmap">{"imports": {"three": "/static/vendor/t
 <style>body {margin: 0} canvas {width: 600px; height: 600px}</style><div id="box"></div>
 <script type="module">import {showScene} from '/static/viewer.js'
 const data = await (await fetch('/scene.glb')).arrayBuffer()
-showScene(document.getElementById('box'), data, {start: null}).then(() => window.done = true)</script>"""
+showScene(document.getElementById('box'), data, {start: null}).then(save => { window.save = save; window.done = true })</script>"""
 
 
 def test_3d_view_looks_like_the_figure(tmp_path, monkeypatch):
@@ -176,6 +176,12 @@ def test_3d_view_looks_like_the_figure(tmp_path, monkeypatch):
             edges = ndimage.binary_dilation((np.hypot(ndimage.sobel(gray, 0), ndimage.sobel(gray, 1)) > 40) | (seen[0] ^ seen[1]), iterations=2)
             difference = np.abs(figure.astype(int) - view).max(axis=2)[seen[0] & ~edges]
             assert difference.mean() < 2 and np.percentile(difference, 95) < 6, style
+        # the saved view is transparent, and looks the same on white
+        page.evaluate("save().then(png => { const link = document.createElement('a'); link.href = URL.createObjectURL(png); link.download = 'view.png'; link.id = 'saved'; document.body.append(link) })")
+        with page.expect_download() as download: page.evaluate("document.getElementById('saved').click()")
+        saved = Image.open(download.value.path()).convert('RGBA')
+        on_white = Image.alpha_composite(Image.new('RGBA', saved.size, 'white'), saved).convert('RGB').resize((600, 600), Image.BOX)
+        assert saved.getpixel((0, 0))[3] == 0 and np.abs(np.asarray(on_white).astype(int) - view).mean() < 1
         browser.close()
 
 

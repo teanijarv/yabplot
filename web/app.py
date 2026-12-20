@@ -292,11 +292,6 @@ def job_scene(id: str):
     return FileResponse(job.folder / SCENE, media_type='model/gltf-binary', headers={'Content-Encoding': 'gzip'})
 
 
-@app.get('/logo.png')
-def logo():
-    return FileResponse(ASSETS / 'yabplot_logo.png')
-
-
 @app.get('/favicon.svg')
 def favicon():
     return FileResponse(ASSETS / 'favicon.svg')

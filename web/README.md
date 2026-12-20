@@ -39,7 +39,7 @@ a render counts as failed if the graphics card was reset or an atlas file could 
 
 while a figure is drawn, the page shows the outline of every brain where it will be, and fills them. where that is follows from yabplot's layout and camera (`static/brains.js`). yabplot draws all views in one go, so how far they are filled follows the expected time (`SECONDS` in `options.py`, corrected by how long the last figures took in that browser).
 
-the 3D view is yabplot's scene exported with `export_gltf`, made smaller (`pack` in `render.py`) and shown with three.js, lit and shaded as in the figure. the layers of a voxelwise plot are drawn one over the other, in yabplot's order.
+the 3D view is yabplot's scene exported with `export_gltf`, made smaller (`pack` in `render.py`) and shown with three.js, lit and shaded as in the figure. the layers of a voxelwise plot are drawn one over the other, in yabplot's order. on its tab, "download png" saves the view as it is turned, with a transparent background and without the color bar.
 
 uploads and figures are kept in a temporary folder. a render deletes its copy of the data when it ends, and the page deletes the upload when another file is used or the tab is closed. what is left is deleted after an hour without use (15 minutes online), and when the server stops.
 

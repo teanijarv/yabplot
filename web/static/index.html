@@ -14,16 +14,18 @@
   </script>
   <script type="importmap">{"imports": {"three": "./vendor/three/three.module.min.js"}}</script>
   <script type="module" src="theme.js"></script>
+  <script type="module" src="cite.js"></script>
   <script type="module" src="app.js"></script>
 </head>
 <body>
   <header>
-    <h1><a href="./"><img src="logo.png" alt="yabplot: yet another brain plot"></a></h1>
+    <h1><a href="./"><img src="logo.svg" alt="yabplot-web"></a></h1>
     <nav>
       <!-- in a new tab, as leaving the page deletes the file -->
-      <a href="sources.html" target="_blank">sources</a>
+      <a href="sources.html" target="_blank">citation</a>
       <a href="https://teanijarv.github.io/yabplot/" target="_blank">docs</a>
       <a href="https://github.com/teanijarv/yabplot" target="_blank">github</a>
+      <a href="https://github.com/teanijarv/yabplot/issues/new" target="_blank">report a problem</a>
       <button id="theme" type="button"></button>
     </nav>
   </header>
@@ -40,9 +42,10 @@
       <label id="drop">
         <input id="file" type="file" multiple>
         <span>drop a file here, or <u>choose one</u></span>
-        <small>table or matrix (csv, tsv, xlsx, npy), volume (nii), surface values (gii, left and right together)</small>
-        <small id="privacy" hidden></small>
+        <small>table or matrix (csv, tsv, xlsx, npy), volume (nii), surface values (gii, left and right together)<span id="limit"></span></small>
       </label>
+      <p id="privacy" hidden><b>do not upload sensitive data</b>, or anything that could identify a person. your file is only used to
+        draw your figures, and deleted when you close the page or after <span id="keep"></span> without use.</p>
       <p id="upload-message" role="status"></p>
       <p class="center"><button id="no-data" type="button" class="link">no file? draw an atlas without data</button></p>
       <h3>or start from an example</h3>
@@ -114,6 +117,12 @@
             <p class="quiet">this is the code that drew the figure. run it next to your file to get the same one. <button id="copy" type="button" class="link">copy</button></p>
             <pre><code id="code"></code></pre>
           </div>
+          <aside id="cite" role="status" hidden>
+            <p><b>is it for a paper?</b> then please cite yabplot:</p>
+            <p class="quiet">Anijärv, T. E. (2026). yabplot: yet another brain plot for unified neuroimaging visualization in Python. <i>JOSS</i>, 11(128), 11157. <a href="https://doi.org/10.21105/joss.11157" target="_blank">doi:10.21105/joss.11157</a></p>
+            <p><button type="button" class="link" data-copy="citation">copy citation</button> <button type="button" class="link" data-copy="bibtex">copy bibtex</button></p>
+            <button id="cite-close" type="button" aria-label="close">×</button>
+          </aside>
           <div id="loading" hidden><div id="brains"></div><p id="loading-text"></p></div>
         </div>
         <ul id="warnings"></ul>

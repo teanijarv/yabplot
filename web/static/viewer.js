@@ -9,9 +9,10 @@ import {OrbitControls} from './vendor/three/controls/OrbitControls.js'
 THREE.ColorManagement.enabled = false
 
 let stop = () => {}
+const PICTURE = 3000  // pixels of the longer side of a saved view
 
 // data: the bytes of the scene (.glb). start: the name of one of yabplot's views, or nothing for the camera of the exported scene. without a note,
-// only the scene is shown
+// only the scene is shown. returns a function that makes a png of the view as it is turned at that moment
 export async function showScene(box, data, {start = 'left_lateral', note = ''} = {}) {
   stop()
   const {scene: model} = await new GLTFLoader().parseAsync(data, '')
@@ -98,6 +99,30 @@ export async function showScene(box, data, {start = 'left_lateral', note = ''} =
     model.traverse(o => { o.geometry?.dispose(); o.material?.uniforms?.colors.value?.dispose(); o.material?.dispose() })
     renderer.dispose()
     renderer.forceContextLoss()
+  }
+  return () => {
+    const {clientWidth: w, clientHeight: h} = renderer.domElement
+    renderer.setPixelRatio(Math.min(PICTURE, renderer.capabilities.maxTextureSize) / Math.max(w, h))
+    const {width, height} = renderer.domElement
+    const canvas = Object.assign(document.createElement('canvas'), {width, height})
+    const context = canvas.getContext('2d', {willReadFrequently: true})
+    const on = color => {
+      renderer.setClearColor(color)
+      draw()
+      context.drawImage(renderer.domElement, 0, 0)
+      return context.getImageData(0, 0, width, height)
+    }
+    // transparent as yabplot's figures: the more a pixel changes with the background, the more it lets through
+    const black = on('black').data, picture = on('white'), data = picture.data
+    renderer.setPixelRatio(devicePixelRatio)
+    draw()
+    for (let i = 0; i < data.length; i += 4) {
+      const alpha = 255 - Math.max(0, data[i + 1] - black[i + 1])
+      for (let c = i; c < i + 3; c++) data[c] = alpha ? black[c] * 255 / alpha : 255
+      data[i + 3] = alpha
+    }
+    context.putImageData(picture, 0, 0)
+    return new Promise(done => canvas.toBlob(done))
   }
 }
 

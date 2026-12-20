@@ -28,9 +28,8 @@ h2 { margin: 0 0 10px; font-size: 14px; font-weight: 500; }
 /* always there, whatever is scrolled */
 header { position: sticky; top: 0; z-index: 3; display: flex; flex: none; gap: 12px; align-items: center; justify-content: space-between; height: 56px;
          padding: 0 20px; background: #0a0a0a; }
-/* the logo has wide margins, only its middle is shown */
-h1 { width: 108px; height: 56px; margin: 0; overflow: hidden; }
-h1 img { display: block; height: 62px; margin: -3px 0 0 -42px; }
+h1 { flex: none; margin: 0; }
+h1 img { display: block; height: 34px; }
 nav { display: flex; flex-wrap: wrap; gap: 2px 20px; justify-content: flex-end; }
 nav a, nav button { padding: 0; border: 0; background: none; color: #ddd; font: inherit; text-decoration: none; cursor: pointer; }
 nav a:hover, nav button:hover { color: #fff; text-decoration: underline; }
@@ -67,6 +66,8 @@ summary { color: var(--accent); cursor: pointer; }
 #drop.over, #drop:hover { border-color: var(--accent); }
 #drop input, #add { position: absolute; width: 1px; height: 1px; opacity: 0; }
 #drop:focus-within { outline: 2px solid var(--accent); }
+#privacy { padding: 8px 14px; border-left: 3px solid var(--accent); background: var(--ground); }
+#privacy b { font-weight: 500; }
 #upload-message { text-align: center; }
 #upload-message:empty { display: none; }
 .center { text-align: center; }
@@ -144,6 +145,14 @@ summary { color: var(--accent); cursor: pointer; }
 #scene p { margin: 0; font-size: 12px; }
 #scene .row { flex-wrap: wrap; gap: 0 14px; margin-bottom: 8px; }
 #scene .link { color: #157a55; font-size: 13px; white-space: nowrap; }
+/* under the download button, after the first download */
+#stage #cite { position: absolute; top: 4px; right: 4px; z-index: 1; width: min(330px, 100% - 8px); height: auto; padding: 12px 34px 12px 14px;
+               border: 1px solid var(--accent); border-radius: 2px; background: var(--page); box-shadow: 0 4px 16px #0003; }
+#cite p { margin: 0 0 6px; }
+#cite p:last-of-type { margin: 0; }
+#cite b { font-weight: 500; }
+#cite-close { position: absolute; top: 4px; right: 6px; padding: 2px 6px; border: 0; background: none; color: var(--quiet); font-size: 18px; line-height: 1; }
+[data-copy] { margin-right: 14px; }
 /* in the place of the figure until it is there: the outline of each brain where it will be, filling from left to right */
 #loading { position: absolute; inset: 0; display: grid; place-items: center; padding: 12px; container-type: size; background: #fff; color: #666; }
 #loading p { position: absolute; bottom: 10px; margin: 0; padding: 2px 8px; background: #fffc; font-variant-numeric: tabular-nums; }
@@ -226,6 +235,8 @@ legend { padding: 0 0 4px; color: var(--accent); font-weight: 500; }
 }
 @media (max-width: 600px) {
   header { gap: 4px; padding: 0 16px; }
+  /* without the first brain, so that the name is not too small */
+  h1 img { height: clamp(16px, 5vw, 24px); aspect-ratio: 1155 / 147; object-fit: cover; object-position: right; }
   nav { gap: 2px clamp(8px, 2.5vw, 14px); }
   main, main.working { padding: 14px 16px 28px; }
   main.working { padding-bottom: 0; }

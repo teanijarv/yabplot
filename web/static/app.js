@@ -12,6 +12,7 @@ let source = {}          // changed settings of the steps before the plot
 let start = {}           // what "back to defaults" goes back to
 let drawn = null         // the settings of the figure on the page
 let scene = null         // how far its 3D view is, until it is there: {done, text}
+let saveView = null      // makes a png of the 3D view as it is turned, once it is there
 let frame = null         // what decides where its brains are, see framing()
 let drawing = false      // a figure is being drawn
 let job = null           // the last render on the server
@@ -445,9 +446,18 @@ function changed() {
   matchTimer = setTimeout(showMatch, 50)
 }
 
+// a new issue on github, filled in with the settings but nothing of the data or its name. it is only sent there by the user
+function issue(error) {
+  const {plot, atlas, options, source} = settings()
+  const body = `what happened:\n\n\n---\nweb app, yabplot ${opts.version}\n${plot}${atlas ? ` on ${atlas}` : ''}\n`
+    + `options: ${JSON.stringify({...options, ...source})}\nerror: ${error}`
+  return 'https://github.com/teanijarv/yabplot/issues/new?' + new URLSearchParams({title: 'web app: ', body})
+}
+
 function setError(message, again) {
   $('error').hidden = !message
-  $('error').replaceChildren(message ?? '', ...(again ? [' ', el('button', {type: 'button', class: 'link', onclick: again}, 'plot again')] : []))
+  $('error').replaceChildren(message ?? '', ...(again ? [' ', el('button', {type: 'button', class: 'link', onclick: again}, 'plot again'),
+    ' or ', el('a', {href: issue(message), target: '_blank'}, 'report a problem')] : []))
 }
 
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
@@ -581,6 +591,8 @@ async function getScene(status, mine) {
   if (!status.scene) return
   const say = (done, text) => { scene = {done, text}; if (!$('scene').hidden) showSceneState() }
   $('scene').replaceChildren()
+  saveView = null
+  showDownload()
   $('tab-scene').classList.add('busy')
   say(0, 'making the 3d view')
   try {
@@ -611,7 +623,9 @@ async function getScene(status, mine) {
     }
     const {showScene} = await import('./viewer.js')
     if (mine !== turn) return
-    await showScene($('scene'), data.buffer, {note: 'drag to rotate, scroll to zoom. the color bar is in the figure.'})
+    saveView = await showScene($('scene'), data.buffer,
+      {note: 'drag to rotate, scroll to zoom. download png saves this view as you turned it. the color bar is only in the figure.'})
+    showDownload()
     scene = null
   } catch (e) {
     if (mine !== turn) return
@@ -633,7 +647,7 @@ function showSceneState() {
 function clearResult() {
   turn++
   if (job) quietly(`jobs/${job}`, 'DELETE')
-  job = drawn = scene = fit = null
+  job = drawn = scene = fit = saveView = null
   drawing = false
   loading.hide()
   $('cancel').hidden = true
@@ -642,7 +656,7 @@ function clearResult() {
   $('figure').replaceChildren(el('p', {class: 'quiet'}, 'the figure will be shown here. choose how it looks, then press plot.'))
   $('scene').replaceChildren()
   $('warnings').replaceChildren()
-  $('tabs').hidden = $('stale').hidden = true
+  $('tabs').hidden = $('stale').hidden = $('cite').hidden = true
   $('tab-scene').classList.remove('busy')
   openTab('figure')
 }
@@ -653,10 +667,30 @@ function openTab(name) {
     $('tab-' + t).setAttribute('aria-selected', t === name)
     $(panel).hidden = t !== name
   }
+  showDownload()
   if (drawing) return
   loading.hide()
   if (name === 'scene') showSceneState()
 }
+
+// the button saves what its tab shows: the 3D view once it is there, the figure on the other two
+function showDownload() { $('download').hidden = !$('scene').hidden && !saveView }
+$('download').onclick = async e => {
+  askToCite()
+  if ($('scene').hidden) return  // the link itself is the figure
+  e.preventDefault()
+  const name = $('download').download.replace('.png', '_3d.png'), url = URL.createObjectURL(await saveView())
+  el('a', {href: url, download: name}).click()
+  setTimeout(() => URL.revokeObjectURL(url), 10000)
+}
+
+// under the download button, at the first download of a visit
+let asked = false
+function askToCite() {
+  if (!asked) $('cite').hidden = false
+  asked = true
+}
+$('cite-close').onclick = () => { $('cite').hidden = true }
 
 // ---------- page ----------
 
@@ -717,8 +751,8 @@ try {
   opts = await api('options')
   $('file').accept = opts.types.join(',') + ',.gz'
   $('privacy').hidden = !opts.online
-  $('privacy').textContent = `files up to ${opts.max_upload / 1e6} MB. they are deleted when you close the page, or after `
-    + `${opts.keep / 60} minutes without use. do not upload anything that could identify a person.`
+  $('keep').textContent = `${opts.keep / 60} minutes`
+  if (opts.online) $('limit').textContent = `, up to ${opts.max_upload / 1e6} MB`
   $('samples').replaceChildren(...opts.samples.map(s => el('li', {},
     el('button', {type: 'button', onclick: () => load(api(`sample/${encodeURIComponent(s.name)}`, {method: 'POST'}), 'making the example ...', true)},
       el('img', {src: `pictures/${s.name.replaceAll(' ', '-')}.png`, alt: ''}), el('b', {}, s.name), el('small', {}, s.text)))))
