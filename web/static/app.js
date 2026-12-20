@@ -438,7 +438,7 @@ async function showLoad() {
   if (drawing) return
   $('load').hidden = false
   $('load').className = load?.full ? 'warn' : ''
-  $('load').textContent = !load ? 'the server does not answer' : load.full ? 'full now, try again in a minute' : load.ahead ? queued(load) : 'free now'
+  $('load').textContent = !load ? 'the server does not answer' : load.full ? 'queue is full, try again in a minute' : load.ahead ? queued(load) : 'no queue'
 }
 setInterval(showLoad, 10000)
 addEventListener('visibilitychange', showLoad)

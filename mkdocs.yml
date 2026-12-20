@@ -68,6 +68,7 @@ markdown_extensions:
 
 nav:
   - home: index.md
+  - web app: https://yabplot.serve.scilifelab.se/
   - gallery: gallery.md
   - resources: resources.md
   - tutorials:

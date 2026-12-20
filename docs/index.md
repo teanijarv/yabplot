@@ -3,6 +3,7 @@
 ![logo](assets/yabplot_logo.png)
 
 [![PyPI version](https://img.shields.io/pypi/v/yabplot.svg)](https://pypi.org/project/yabplot/)
+[![Web app](https://img.shields.io/badge/web%20app-try%20it-1a7f5a)](https://yabplot.serve.scilifelab.se/)
 [![Docs](https://github.com/teanijarv/yabplot/actions/workflows/docs.yml/badge.svg)](https://teanijarv.github.io/yabplot/)
 [![Tests](https://github.com/teanijarv/yabplot/actions/workflows/tests.yml/badge.svg)](https://github.com/teanijarv/yabplot/actions/workflows/tests.yml)
 [![Data](https://github.com/teanijarv/yabplot/actions/workflows/check-data.yml/badge.svg)](https://github.com/teanijarv/yabplot/actions/workflows/check-data.yml)
@@ -11,6 +12,8 @@
 **yabplot** is a Python library for creating publication-quality brain figures, from shaded 3D renders to illustration-like 2D styles. it provides a unified interface for cortical regions, subcortical structures, white matter bundles, connectomes, voxel-wise maps, and vertex-wise maps.
 
 the idea is simple. while there are already amazing visualization tools available, they often focus on specific domains—using one tool for white matter tracts and another for cortical surfaces inevitably leads to inconsistent styles. i wanted a unified, simple-to-use tool that enables me (and hopefully others) to perform most brain visualizations in a single place. recognizing that neuroscience evolves daily, i designed **yabplot** to be modular: it supports standard pre-packaged atlases out of the box, but easily accepts any custom parcellation or tractography dataset you might need. it can also plot volumetric data voxel-wise, or project it onto the cortical surface or white matter tracts.
+
+to make figures without installing anything, use the [web app](https://yabplot.serve.scilifelab.se/).
 
 ## features
 

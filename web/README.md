@@ -58,10 +58,15 @@ uv run --project web web/samples.py       # draw the pictures of the examples ag
 
 ### for a yabplot release
 
-1. if the atlas registry changed: run `atlases.py` and commit `atlases.json` before the release, so that the image of the release has the right names. a new atlas also needs its line in `static/sources.html` (the tests fail without it)
-2. if the look of yabplot's figures changed: run `samples.py` and commit the pictures in `static/pictures/`. if the brains have another size or place in the figure, change `static/brains.js` too
-3. the web tests pass on the release commit
-4. after the release: `web-image.yml` built and published `ghcr.io/teanijarv/yabplot-web` with the version, the app on Serve is set to that tag (its settings, "Image", then "Update"), and the online page draws an example
+the app is changed in the branch `web-app`, which goes into `main` at every release:
+
+1. merge `main` into `web-app`
+2. if the atlas registry changed: run `atlases.py` and commit `atlases.json`, so that the image of the release has the right names. a new atlas also needs its line in `static/sources.html` (the tests fail without it)
+3. if the look of yabplot's figures changed: run `samples.py` and commit the pictures in `static/pictures/`. if the brains have another size or place in the figure, change `static/brains.js` too
+4. push `web-app`. when `web-tests.yml` and `web-image.yml` have passed, merge it into `main` and publish the release
+5. `web-image.yml` then publishes `ghcr.io/teanijarv/yabplot-web` with the version as tag. set the app on Serve to it (its settings, "Image", then "Update"), and see that the online page draws an example
+
+for a change of the app between releases: push `web-app` and set Serve to the `sha-` tag of the commit. `main` is not merged into it then, so that the app has the yabplot that is on PyPI.
 
 `static/vendor/` holds three.js 0.180.0 (MIT) and `static/fonts/` Roboto and Roboto Mono (OFL), so the page needs no other servers.
 
@@ -69,7 +74,7 @@ uv run --project web web/samples.py       # draw the pictures of the examples ag
 
 `--online` gives the limits of a public server: no atlases whose figure takes over 2 minutes without a graphics card (`bundleseg_large`, `xtract_large` and all `hcp1065`, see `HEAVY` in `atlases.py`), uploads up to 100 MB, renders stopped after 5 minutes, at most 5 waiting, files deleted after 15 minutes without use, and a note on the page that says so.
 
-next to the plot button, the online page says how busy the server is: "free now", or how many figures are before a new one and about how long they take (`/api/load`, from the queue and `SECONDS`). it asks again every 10 seconds while the page is visible. "server load" in the menu (`static/server.html`, `/api/server`) has that and the numbers of the last 24 hours, which start from zero when the server does.
+next to the plot button, the online page says how busy the server is: "no queue", or how many figures are before a new one and about how long they take (`/api/load`, from the queue and `SECONDS`). it asks again every 10 seconds while the page is visible. "server load" in the menu (`static/server.html`, `/api/server`) has that and the numbers of the last 24 hours, which start from zero when the server does.
 
 with `--counts FOLDER` the app also keeps totals per day (`counts.py`): page opens, figures, failures, waiting times, plot types and atlases, in one table, `counts.csv`. nothing about visitors or their files is kept, and the page says so. the image uses `/home/data`, the default mount path of a project on Serve: choose it under "Storage" in the app's settings. the log says whether the totals are kept, and without the folder the page leaves them out. to start again from zero, delete `counts.csv`.
 

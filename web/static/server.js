@@ -64,10 +64,10 @@ function list(id, rows) {
 }
 
 function showNow(s) {
-  const [title, text] = !s ? ['the server does not answer', 'it may be starting again. this page asks every 10 seconds.']
-    : s.full ? ['full now', `${figures(s.ahead)} in the queue. try again in a minute.`]
-    : s.ahead ? [`${figures(s.ahead)} in the queue`, `a new one would start in about ${time(Math.max(5, Math.round(s.wait * speed / 5) * 5))}.`]
-    : ['free now', 'a new figure starts at once.']
+  const [title, text] = !s ? ['the server does not answer', 'it may be restarting']
+    : s.full ? ['the queue is full', `${figures(s.ahead)} waiting, try again in a minute`]
+    : s.ahead ? [`${figures(s.ahead)} in the queue`, `waiting time about ${time(Math.max(5, Math.round(s.wait * speed / 5) * 5))}`]
+    : ['no queue', '']
   $('now').firstChild.textContent = title
   $('now').lastChild.textContent = text
 }
