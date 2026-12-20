@@ -104,7 +104,9 @@ function showFile(first) {
     [i ? el('br') : null, el('a', {href: `api/upload/${file.upload}/${encodeURIComponent(name)}`, download: name}, name)].filter(Boolean)))
   $('file-summary').textContent = file ? file.summary : 'no data, only the atlas'
   $('reset').textContent = file ? 'use another file' : 'use a file'
-  $('add-field').hidden = !file?.needs
+  $('add-field').hidden = !file?.add
+  $('add-text').textContent = `add ${file?.add}`
+  $('add').accept = file?.needs ? '.gii,.gz' : '.csv,.tsv,.txt,.xlsx'
 
   const columns = file?.columns ?? []
   $('column-field').hidden = columns.length < 2
@@ -120,6 +122,7 @@ function showFile(first) {
   // step 2 is open when there is no suggestion to take
   openStep2(!first && !file?.suggestions.length)
   choose(first ?? file?.suggestions[0] ?? file?.closest ?? {plot: plots[0]})
+  showLoad()
   scrollTo(0, 0)
   $('options').scrollTop = 0
 }
@@ -418,13 +421,27 @@ function estimate() {
   const each = chosen.plot === 'tracts' ? t.tracts[chosen.atlas?.split('_').pop()] ?? t.tracts.medium : t.view[chosen.plot]
   return t.start[chosen.plot] + views * (each + (now.labels ? t.labels : 0))
 }
-const roughly = s => s < 50 ? `about ${Math.max(5, Math.round(s / 5) * 5)} s` : `about ${Math.round(s / 60) || 1} minute${s >= 90 ? 's' : ''}`
+const roughly = s => s < 50 ? `about ${Math.max(5, Math.round(s / 5) * 5)} s` : `about ${Math.round(s / 60) || 1} min`
 // next to the plot button: how long it takes, and if the figure is not of these options
 function showEstimate() {
   if (drawing) return
   $('progress').textContent = `takes ${roughly(estimate() * speed)}`
   $('stale').hidden = !drawn || drawn === JSON.stringify(settings())
 }
+
+// how busy the server is: what a new figure would wait for. only online, as a local server has one user
+const queued = ({ahead, wait}) => `${ahead} figure${ahead === 1 ? '' : 's'} before yours, ${roughly(wait * speed)}`
+async function showLoad() {
+  if (!opts?.online || $('work').hidden || drawing || document.hidden) return
+  const load = await api('load' + (job ? `?mine=${job}` : '')).catch(() => null)
+  // the progress of the own figure says it from here
+  if (drawing) return
+  $('load').hidden = false
+  $('load').className = load?.full ? 'warn' : ''
+  $('load').textContent = !load ? 'the server does not answer' : load.full ? 'full now, try again in a minute' : load.ahead ? queued(load) : 'free now'
+}
+setInterval(showLoad, 10000)
+addEventListener('visibilitychange', showLoad)
 
 // ---------- rendering ----------
 
@@ -498,7 +515,7 @@ function drawnSoFar(seconds, expected) {
 
 function showProgress(status, expected) {
   const left = Math.ceil(expected - status.seconds)
-  const [done, text] = status.state === 'queued' ? [0, `waiting, ${status.ahead > 1 ? `${status.ahead} figures` : 'one figure'} before yours`]
+  const [done, text] = status.state === 'queued' ? [0, status.ahead ? `waiting, ${queued(status)}` : 'starting']
     : status.downloading ? [0, `downloading ${status.downloading.replace('-', ' ')}, only the first time`]
     : [drawnSoFar(status.seconds, expected), left > 1 ? `drawing, about ${left} s left` : 'drawing, almost done']
   if (!$('loading').hidden) loading.set(done, text)
@@ -521,7 +538,7 @@ async function render() {
   $('render').disabled = true
   $('cancel').hidden = false
   $('progress').textContent = 'starting'
-  $('stale').hidden = true
+  $('stale').hidden = $('load').hidden = true
   setError(null)
   frame = framing(now)
   loading.show(inFigure(now.views, frame))
@@ -568,9 +585,10 @@ async function render() {
       $('cancel').hidden = true
       $('render').disabled = $('render').dataset.blocked === 'yes'
       showEstimate()
+      showLoad()
     }
   }
-  if (mine === turn && drawn === key) getScene(status, mine)
+  if (mine === turn && status?.state === 'done' && drawn === key) getScene(status, mine)
 }
 
 function showFigure(picture, request, code, status) {

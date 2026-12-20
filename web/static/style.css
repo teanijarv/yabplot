@@ -173,11 +173,13 @@ summary { color: var(--accent); cursor: pointer; }
 pre { flex: 1; margin: 0; padding: 12px 14px; overflow: auto; background: var(--code); font: 13px/1.6 'Roboto Mono', monospace; }
 code { font-family: 'Roboto Mono', monospace; }
 
-#actions { position: sticky; bottom: 0; z-index: 2; display: flex; gap: 10px; align-items: center; min-height: 56px; margin: 0 -20px; padding: 8px 20px;
+#actions { position: sticky; bottom: 0; z-index: 2; display: flex; gap: 10px; align-items: center; min-height: 60px; margin: 0 -20px; padding: 4px 20px;
            border-top: 1px solid var(--line); background: var(--page); }
 #actions p { flex: 1; margin: 0; color: var(--quiet); font-size: 13px; line-height: 1.3; }
 #actions span { display: block; }
 #stale { color: var(--warn); }
+/* one line, so that the bar keeps its height */
+#load { white-space: nowrap; }
 #actions button { height: 36px; padding: 0 16px; border: 1px solid var(--accent); border-radius: 2px; background: none; color: var(--accent); }
 #actions #render { min-width: 110px; background: var(--accent); color: var(--on-accent); font-weight: 500; }
 #actions button:disabled { opacity: .45; cursor: default; }
@@ -211,6 +213,42 @@ legend { padding: 0 0 4px; color: var(--accent); font-weight: 500; }
 .text blockquote { margin: 0 auto; padding-left: 12px; border-left: 3px solid var(--line); color: var(--quiet); }
 .text table + p { margin-top: 12px; }
 
+/* the page about the server */
+.text p b { font-weight: 500; }
+.text h3 { scroll-margin-top: 70px; }
+#now { padding: 14px 20px; border-left: 3px solid var(--accent); background: var(--ground); }
+#now b { font-size: 22px; font-weight: 500; }
+#now p { margin: 0; color: var(--quiet); }
+.numbers { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 14px 20px; }
+.numbers div { display: flex; flex-direction: column; justify-content: space-between; }
+.numbers dt { color: var(--quiet); font-size: 12px; }
+.numbers dd { margin: 0; font-size: 22px; }
+.text figure { margin: 24px auto 14px; }
+figcaption { margin-bottom: 12px; color: var(--quiet); font-size: 12px; }
+.chart { position: relative; height: 160px; margin-left: 42px; }
+.lines span { position: absolute; right: 0; left: 0; height: 1px; background: var(--line); color: var(--quiet); font-size: 12px; line-height: 0; text-indent: -42px;
+              font-variant-numeric: tabular-nums; }
+.bars { position: absolute; inset: 0; display: grid; grid-template-columns: repeat(var(--columns), minmax(0, 150px)); }
+/* the whole column can be pointed at, the bar is in its middle */
+.bars i { position: relative; }
+.bars i::after { content: ''; position: absolute; bottom: 0; left: 50%; width: min(24px, 100% - 2px); height: var(--height, 0); border-radius: 4px 4px 0 0;
+                 background: var(--accent); transform: translateX(-50%); }
+.bars i:hover::after { opacity: .75; }
+.bars small { position: absolute; top: calc(100% + 6px); left: 50%; font-style: normal; white-space: nowrap; transform: translateX(-50%); }
+#months { margin-bottom: 30px; }
+.tip { position: absolute; bottom: 100%; margin: 0 0 4px; padding: 3px 8px; border: 1px solid var(--line); border-radius: 2px; background: var(--page);
+       font-size: 12px; white-space: nowrap; transform: translateX(-50%); pointer-events: none; }
+/* each under the line between two bars where that hour begins */
+.axis { position: relative; height: 18px; margin: 6px 0 0 42px; color: var(--quiet); font-size: 12px; }
+.axis span { position: absolute; transform: translateX(-50%); }
+.axis span:first-child { transform: none; }
+.axis span:last-child { right: 0; transform: none; }
+.lists { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 20px 40px; align-items: start; margin: 24px 0 14px; }
+.text .list-of-bars th:last-child, .text .list-of-bars td:last-child { width: 72px; padding-right: 0; text-align: right; font-variant-numeric: tabular-nums; vertical-align: bottom; }
+.text .list-of-bars th:first-child { width: auto; }
+.list-of-bars i { display: block; height: 8px; margin-top: 4px; border-radius: 0 4px 4px 0; background: var(--accent); }
+.text details { margin-bottom: 14px; }
+
 /* high enough to see the figure and some options */
 @media (max-width: 1199px) and (min-height: 600px) {
   #result { position: sticky; top: 56px; z-index: 1; }
@@ -229,10 +267,12 @@ legend { padding: 0 0 4px; color: var(--accent); font-weight: 500; }
   #steps { display: block; }
   .step, #look { padding: 14px 16px; border-width: 0 0 1px; border-radius: 0; }
   #look { padding-bottom: 24px; border: 0; }
-  #actions { position: static; margin: 0; padding: 8px 16px; }
+  #actions { position: static; margin: 0; padding: 4px 16px; }
   #result { display: flex; flex-direction: column; margin: 14px; overflow-y: auto; }
   #stage { flex: 1; height: auto; min-height: 260px; }
 }
+/* the menu has room for two lines. the docs link to it too */
+@media (max-width: 800px) { nav .wide { display: none; } }
 @media (max-width: 600px) {
   header { gap: 4px; padding: 0 16px; }
   /* without the first brain, so that the name is not too small */
@@ -240,7 +280,7 @@ legend { padding: 0 0 4px; color: var(--accent); font-weight: 500; }
   nav { gap: 2px clamp(8px, 2.5vw, 14px); }
   main, main.working { padding: 14px 16px 28px; }
   main.working { padding-bottom: 0; }
-  #actions { margin: 0 -16px; padding: 8px 16px; }
+  #actions { margin: 0 -16px; padding: 4px 16px; }
   #samples { grid-template-columns: 1fr 1fr; }
   #result { padding: 0 12px 12px; }
   #tabs { gap: 10px; }

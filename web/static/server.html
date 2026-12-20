@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>yabplot: server load</title>
+  <link rel="icon" href="favicon.svg">
+  <link rel="stylesheet" href="style.css">
+  <script>
+    const saved = localStorage.getItem('theme')
+    const dark = saved ? saved === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches
+    document.documentElement.dataset.theme = dark ? 'dark' : 'light'
+  </script>
+  <script type="module" src="theme.js"></script>
+  <script type="module" src="server.js"></script>
+</head>
+<body>
+  <header>
+    <h1><a href="./"><img src="logo.svg" alt="yabplot-web"></a></h1>
+    <nav>
+      <a href="sources.html">citation</a>
+      <a href="server.html" aria-current="page">server load</a>
+      <a href="https://teanijarv.github.io/yabplot/" target="_blank">docs</a>
+      <a class="wide" href="https://github.com/teanijarv/yabplot" target="_blank">github</a>
+      <a href="https://github.com/teanijarv/yabplot/issues/new" target="_blank">report a problem</a>
+      <button id="theme" type="button"></button>
+    </nav>
+  </header>
+
+  <main class="text">
+    <h2>server load</h2>
+    <p>one figure is drawn at a time, the others wait in a queue.<span id="serve" hidden> the app runs on <a href="https://serve.scilifelab.se/">SciLifeLab Serve</a>, a free
+      service for life science research in Sweden, with 2 processor cores, 4 GB of memory and no graphics card, so a figure takes seconds to minutes, tracts the longest.</span></p>
+    <div id="now" role="status"><b></b><p></p></div>
+
+    <h3>the last 24 hours</h3>
+    <dl id="day" class="numbers"></dl>
+    <figure>
+      <figcaption>figures per hour</figcaption>
+      <div id="hours" class="chart" role="img" aria-label="figures per hour in the last 24 hours, as in the table below"></div>
+      <p class="axis" aria-hidden="true"><span>24 h ago</span><span style="left: 25%">18</span><span style="left: 50%">12</span><span style="left: 75%">6</span><span>now</span></p>
+    </figure>
+    <details><summary>as a table</summary><table><thead><tr><th>time</th><th>figures</th></tr></thead><tbody id="hours-table"></tbody></table></details>
+    <p class="quiet">counted since <span id="started"></span>, when the server last started.</p>
+
+    <div id="totals" hidden>
+      <h3>since <span id="since"></span></h3>
+      <dl id="all" class="numbers"></dl>
+      <figure>
+        <figcaption>figures per month</figcaption>
+        <div id="months" class="chart" role="img" aria-label="figures per month, as in the table below"></div>
+      </figure>
+      <details><summary>as a table</summary><table><thead><tr><th>month</th><th>figures</th></tr></thead><tbody id="months-table"></tbody></table></details>
+      <div class="lists">
+        <table class="list-of-bars"><thead><tr><th>type of plot</th><th>figures</th></tr></thead><tbody id="plots"></tbody></table>
+        <table class="list-of-bars"><thead><tr><th>atlas, the 10 most used</th><th>figures</th></tr></thead><tbody id="atlases"></tbody></table>
+      </div>
+    </div>
+    <h3 id="counted">what is counted</h3>
+    <p><b>kept, as totals per day:</b> how often the page was opened, figures, failures and waiting times, and which plot types and atlases were used.<br>
+      <b>not kept:</b> your files or their names, IP addresses, cookies, or anything else about you.</p>
+  </main>
+</body>
+</html>

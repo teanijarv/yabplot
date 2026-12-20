@@ -28,6 +28,7 @@ import atlases
 import detect
 import options
 from atlases import all_atlases
+from counts import Counts
 from jobs import FIGURE, SCENE, Queue
 from samples import SAMPLES, settings
 
@@ -54,24 +55,28 @@ async def lifespan(app):
     root = Path(tempfile.mkdtemp(prefix='yabplot-web-'))
     app.state.uploads = root / 'uploads'
     app.state.uploads.mkdir()
-    app.state.queue = Queue(root / 'jobs', timeout=limits()['timeout'], max_waiting=limits()['max_waiting'])
+    app.state.counts = Counts(app.state.counts_folder)
+    app.state.queue = Queue(root / 'jobs', timeout=limits()['timeout'], max_waiting=limits()['max_waiting'], counts=app.state.counts)
 
     async def clean_up():
         keep = limits()['keep']
         while True:
             await asyncio.sleep(60)
             app.state.queue.forget(keep)
+            app.state.counts.save()
             for folder in app.state.uploads.iterdir():
                 if time.time() - folder.stat().st_mtime > keep: shutil.rmtree(folder, ignore_errors=True)
     cleaner = asyncio.create_task(clean_up())
     yield
     cleaner.cancel()
     await app.state.queue.stop()
+    app.state.counts.save()
     shutil.rmtree(root, ignore_errors=True)
 
 
 app = FastAPI(title='yabplot', lifespan=lifespan, docs_url=None, redoc_url=None)
 app.state.online = False
+app.state.counts_folder = None
 
 
 @app.middleware('http')
@@ -114,7 +119,10 @@ def describe_upload(folder, names):
     closest = {} if suggestions or info.get('needs') else detect.no_suggestion(info)
     # every atlas the names fit, for the atlas menu
     fits = [f for _, f in detect.fits(info)] if suggestions and info['kind'] not in ('nifti', 'gifti') else []
-    return {'upload': folder.name, 'files': names, 'kind': info['kind'], 'summary': detect.summary(info),
+    # files that can join it, in the words of the page
+    side = detect.missing_side(info)
+    add = 'surface files' if info.get('needs') else f'the table of the {side} hemisphere' if side else None
+    return {'upload': folder.name, 'files': names, 'add': add, 'kind': info['kind'], 'summary': detect.summary(info),
             'plots': detect.plots_for(info), 'columns': info.get('value_columns', []), 'suggestions': suggestions, 'fits': fits,
             'builtin_mesh': bool(info.get('builtin_mesh')), 'needs': info.get('needs'),
             'problem': closest.get('problem'), 'closest': {k: closest[k] for k in ('plot', 'atlas', 'category')} if 'plot' in closest else None}
@@ -136,6 +144,8 @@ def clean_name(name):
 
 @app.get('/api/options')
 def get_options():
+    # the page asks this once, when it is opened
+    app.state.counts.add({'page opened': 1})
     offered = {c: [{'name': a, 'regions': len(r), 'longest': max(map(len, r))} for _, a, r in all_atlases([c])]
                for c in ('cortical', 'subcortical', 'tracts')}
     return {**options.describe(), 'atlases': offered, 'categories': options.CATEGORIES,
@@ -147,7 +157,8 @@ def get_options():
 
 @app.post('/api/upload')
 async def upload(files: list[UploadFile], request: Request, add_to: str | None = None):
-    """Saves and describes files. With add_to they join an earlier upload, e.g. the surfaces of a GIfTI file."""
+    """Saves and describes files. With add_to they join an earlier upload, e.g. the surfaces of a GIfTI file
+    or the table of the other hemisphere."""
     old = upload_folder(add_to) if add_to else None
     folder, size, max_upload = new_folder(), 0, limits()['max_upload']
     try:
@@ -157,8 +168,7 @@ async def upload(files: list[UploadFile], request: Request, add_to: str | None =
             names.append(name)
         for f in files:
             name = clean_name(f.filename)
-            if detect.file_type(name) is None:
-                raise detect.FileError(f'{name}: this type of file is not supported. use one of {", ".join(detect.TYPES)}.')
+            detect.check_type(name)
             with open(folder / name, 'wb') as out:
                 while chunk := await f.read(1 << 20):
                     size += len(chunk)
@@ -247,17 +257,39 @@ async def render(s: Settings):
     folder, info = check_settings(s)
     fit = await asyncio.to_thread(detect.match, folder, info, s.plot, s.atlas, s.column, s.rename, s.category) if info else None
     if fit and fit['error']: raise HTTPException(422, fit['error'])
-    if app.state.queue.busy(): raise HTTPException(503, 'many figures are waiting already. try again in a minute.')
+    if app.state.queue.busy():
+        app.state.queue.note('refused')
+        raise HTTPException(503, 'many figures are waiting already. try again in a minute.')
     try:
         code, scene = (options.python_code(s.plot, s.atlas, info, fit, s.options, s.source, s.column, view3d, s.category)
                        for view3d in (False, True))
+        expected = options.seconds(s.plot, s.atlas, s.options)
     except (ValueError, TypeError, KeyError) as e: raise HTTPException(422, str(e)) from None
     # what yabplot may have to download first
     bmesh = s.source.get('surface') or s.options.get('bmesh') or s.options.get('bmesh_type') or 'midthickness'
     resources = [f'bmesh-{bmesh}'] if bmesh in options.BMESHES else []
     if s.plot in options.CATEGORIES: resources.insert(0, f'{s.category}-{s.atlas}')
-    job = app.state.queue.add(code, scene, [folder / n for n in info['files']] if info else [], resources)
+    job = app.state.queue.add(code, scene, [folder / n for n in info['files']] if info else [], resources, expected,
+                              [f'plot {s.plot}'] + [f'atlas {s.atlas}'] * (s.plot in options.CATEGORIES))
     return {**app.state.queue.status(job), 'code': code}
+
+
+@app.get('/api/load')
+def load(mine: str | None = None):
+    """How busy the server is: what a new figure of a page would wait for, without the last one of that page."""
+    return {**app.state.queue.before(mine=mine), 'full': app.state.queue.busy()}
+
+
+@app.get('/api/server')
+def server():
+    """For the page about the server: what it does now, and numbers of the last 24 hours."""
+    return {**load(), **app.state.queue.last_day(), 'online': app.state.online}
+
+
+@app.get('/api/totals')
+def totals():
+    """For the same page: the numbers since the app went online, or None if this server does not keep them."""
+    return app.state.counts.totals()
 
 
 def get_job(id):
@@ -307,8 +339,11 @@ def main():
     parser.add_argument('--port', type=int, default=8000)
     parser.add_argument('--no-browser', action='store_true', help='do not open a browser window')
     parser.add_argument('--online', action='store_true', help='limits for a public server, e.g. no atlases that take minutes')
+    parser.add_argument('--counts', metavar='FOLDER', help='keep totals per day in this folder, if it is there (counts.csv)')
     args = parser.parse_args()
     if args.online: go_online()
+    app.state.counts_folder = args.counts
+    if args.counts: print(f'totals are kept in {args.counts}' if Counts(args.counts).file else f'no totals are kept: {args.counts} is missing, or cannot be written')
     if not args.no_browser:
         threading.Timer(1.5, webbrowser.open, [f'http://{args.host}:{args.port}']).start()
     uvicorn.run(app, host=args.host, port=args.port, log_level='warning')

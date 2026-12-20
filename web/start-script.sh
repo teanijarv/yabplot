@@ -6,4 +6,5 @@
 rm -f /tmp/.X99-lock
 Xvfb :99 -screen 0 1920x1080x24 -nolisten tcp &
 export DISPLAY=:99
-exec python web/app.py --online --host 0.0.0.0 --port 8000 --no-browser
+# /data: where the storage of the project is connected on Serve. without it only the last 24 hours are counted
+exec python web/app.py --online --counts /data --host 0.0.0.0 --port 8000 --no-browser

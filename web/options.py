@@ -160,10 +160,17 @@ CONTROLS = {
 
 # rough seconds of a figure on SciLifeLab Serve (2 cores), measured 2026-12-20, for the time shown before plotting and
 # while the figure is drawn: a start, then each view, more with labels. tracts by the size of the atlas. the page
-# corrects them by how long its own figures took
+# corrects them by how long its own figures took. scene: the 3D view after it, for the figures that wait for it
 SECONDS = {'start': {'cortical': 2, 'subcortical': 1.5, 'connectome': 1, 'voxelwise': 2, 'vertexwise': 1.5, 'tracts': 4},
            'view': {'cortical': 1.4, 'subcortical': 1, 'connectome': 1.1, 'voxelwise': 3, 'vertexwise': 0.9},
-           'tracts': {'tiny': 10, 'small': 12, 'medium': 19, 'large': 32}, 'labels': 1}
+           'tracts': {'tiny': 10, 'small': 12, 'medium': 19, 'large': 32}, 'labels': 1, 'scene': 2}
+
+
+def seconds(plot, atlas, options):
+    """Rough seconds until a render is done, for those who wait for it. estimate() in app.js does the same for the figure."""
+    views = len(set(options.get('views', START['views'])) & set(VIEWS))
+    each = SECONDS['tracts'].get(atlas.split('_')[-1], SECONDS['tracts']['medium']) if plot == 'tracts' else SECONDS['view'][plot]
+    return SECONDS['start'][plot] + views * (each + SECONDS['labels'] * bool(options.get('labels'))) + SECONDS['scene']
 
 # an edit of the data before yabplot gets it: the values outside of these limits are left out
 KEEP = control('keep', 'limits', 'only values', default=[None, None])
@@ -368,13 +375,17 @@ def _call(name, args, kwargs, width=100):
 
 def _table_code(info, how, column):
     """Code that reads a table and turns it into `data`."""
-    lines = [f"table = {_read_call(info)}"]
+    lines = _read_code(info, 'table')
     if how == 'wide':
         label = next(c['label'] for c in info['value_columns'] if c['index'] == column)
         return lines + [f"data = table.select_dtypes('number').iloc[{column}].to_dict()  # {label}"]
     col = lambda i: f'table[{info["columns"][i]!r}]'
     if how == 'name':
-        return lines + [f"data = dict(zip({col(info['name_column'])}, {col(column)}))"]
+        names = col(info['name_column'])
+        if info['side_column'] is not None:
+            lines.append(f"names = {col(info['side_column'])} + '_' + {names}")
+            names = 'names'
+        return lines + [f'data = dict(zip({names}, {col(column)}))']
     return lines + [f'data = {col(column)}.to_numpy()']
 
 
@@ -417,11 +428,19 @@ def _cut_code(limits, data, imports, file=None, threshold=None):
     return [title, *code[data]]
 
 
-def _read_call(info):
-    """How pandas reads the table."""
-    args = ', '.join([repr(info['files'][0])] + [f'{k}={v!r}' for k, v in info['read'].items()])
-    if info['files'][0].lower().endswith('.xlsx'): return f'pd.read_excel({args})  # needs openpyxl'
-    return f'pd.read_csv({args})'
+def _read_code(info, name):
+    """Code that reads a table, or two as one, as _read_table in detect.py does."""
+    calls, note = [], ''
+    for file, read in zip(info['files'], info['read']):
+        excel = file.lower().endswith('.xlsx')
+        if excel: note = '  # needs openpyxl'
+        calls.append(_call('pd.read_excel' if excel else 'pd.read_csv', [repr(file)], {k: repr(v) for k, v in read.items()}, width=1000))
+    if len(calls) == 1: return [f'{name} = {calls[0]}{note}']
+    how = 'ignore_index=True' if info['join'] == 'rows' else 'axis=1'
+    lines = [f'{name} = pd.concat([{note}\n' + ''.join(f'    {c},\n' for c in calls) + f'], {how})']
+    if info['join'] == 'columns':
+        lines.append(f'{name} = {name}.loc[:, ~{name}.columns.duplicated()].reset_index()  # what is in both files only once')
+    return lines
 
 
 def python_code(plot, atlas, info, match, options, source=None, column=None, view3d=False, category=None):
@@ -463,7 +482,7 @@ def python_code(plot, atlas, info, match, options, source=None, column=None, vie
             lines.append(f"matrix = np.load({info['files'][0]!r})")
             values_of = 'matrix'
         else:
-            lines.append(f'matrix = {_read_call(info)}')
+            lines += _read_code(info, 'matrix')
             values_of = 'matrix.to_numpy()'
         imports.add('import pandas as pd')
         if match['how'] == 'name':

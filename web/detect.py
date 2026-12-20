@@ -20,6 +20,13 @@ from options import CATEGORIES
 
 TABLE_TYPES = ('.csv', '.tsv', '.txt', '.xlsx')
 TYPES = TABLE_TYPES + ('.npy', '.nii', '.nii.gz', '.gii', '.gii.gz')
+# other files that people have their values in, and what to do with them
+OTHER_TYPES = {
+    '.stats': 'this file of FreeSurfer holds all measures of one person. make a table with aparcstats2table (cortex) or '
+              'asegstats2table (subcortex), and use that.',
+    '.xls': 'this is the old Excel format. save it as .xlsx or CSV.',
+    '.mat': 'this is a MATLAB file. save the values from it as a CSV, e.g. with writetable or writematrix.',
+}
 FS_LR = 32492  # vertices per hemisphere of the built-in brain meshes
 SIZES = {'tiny': 0, 'small': 1, 'medium': 2, 'large': 3}
 # words in FreeSurfer's tables that do not change the region: what aparcstats2table measured, and 'Proper' of
@@ -28,12 +35,22 @@ IGNORED = {'ctx', 'cortex', 'proper',
            'thickness', 'thicknessstd', 'area', 'volume', 'vol', 'grayvol', 'meancurv', 'gauscurv', 'foldind', 'curvind'}
 
 
+SIDES = {'l', 'r', 'lh', 'rh', 'left', 'right'}
+
+
 class FileError(ValueError):
     """A problem with the file that the user can understand and fix."""
 
 
 def file_type(name):
     return next((t for t in sorted(TYPES, key=len, reverse=True) if name.lower().endswith(t)), None)
+
+
+def check_type(name):
+    """The type of a file, or an error that says what to do instead."""
+    if t := file_type(name): return t
+    other = next((text for end, text in OTHER_TYPES.items() if name.lower().endswith(end)), None)
+    raise FileError(f'{name}: ' + (other or f'this type of file is not supported. use one of {", ".join(TYPES)}.'))
 
 
 def plural(n, word):
@@ -114,6 +131,33 @@ def _read(path, read, **kwargs):
         raise FileError(f'could not read the table: {e}') from None
 
 
+def _join(tables, how):
+    """Two tables as one. _read_code in options.py writes the same."""
+    if how == 'rows': return pd.concat(tables, ignore_index=True)
+    table = pd.concat(tables, axis=1)
+    return table.loc[:, ~table.columns.duplicated()].reset_index()
+
+
+def _read_table(folder, info):
+    tables = [_read(folder / name, read) for name, read in zip(info['files'], info['read'])]
+    return _join(tables, info['join']) if len(tables) > 1 else tables[0]
+
+
+def _how_to_join(tables, reads):
+    """Two tables with the same columns go below each other ('rows'). Others go next to each other ('columns'), matched
+    by their first column, as the two of aparcstats2table have the same people but the regions of one hemisphere each."""
+    a, b = tables
+    if list(a.columns) == list(b.columns): return 'rows'
+    for read in reads: read['index_col'] = 0
+    a, b = (t.set_index(t.columns[0]) for t in tables)
+    if not (a.index.is_unique and b.index.is_unique and len(a.index.intersection(b.index))):
+        raise FileError('the two tables do not fit together. they need the same columns, or the same names in their first column.')
+    for c in a.columns.intersection(b.columns):
+        one, other = a[c].align(b[c], join='inner')
+        if not one.equals(other): raise FileError(f'both tables have a column "{c}", but with different values.')
+    return 'columns'
+
+
 def _as_numbers(values, label, first_row):
     """The values as floats, or an error that points to the first cell that is not a number."""
     numbers = pd.to_numeric(values, errors='coerce')
@@ -125,14 +169,20 @@ def _as_numbers(values, label, first_row):
 
 def _first_row(info):
     """Row of the first values, as a spreadsheet counts them."""
-    return 1 if info['read'].get('header', 0) is None else 2
+    return 1 if info['read'][0].get('header', 0) is None else 2
 
 
-def _describe_table(path):
-    read, notes = _excel_format(path) if is_excel(path) else (_table_format(path), [])
-    table = _read(path, read)
+def _describe_table(folder, names):
+    info = {'kind': 'table', 'files': names, 'read': [], 'notes': []}
+    for name in names:
+        read, notes = _excel_format(folder / name) if is_excel(name) else (_table_format(folder / name), [])
+        info['read'].append(read)
+        info['notes'] += notes
+    read = info['read'][0]
+    if len(names) > 1: info['join'] = _how_to_join([_read(folder / n, r) for n, r in zip(names, info['read'])], info['read'])
+    table = _read_table(folder, info)
     if len(table) == 0: raise FileError('the table has a header but no rows.')
-    info = {'kind': 'table', 'read': read, 'rows': len(table), 'notes': notes}
+    info['rows'] = len(table)
 
     numeric, text = [], []
     for i, c in enumerate(table.columns):
@@ -142,7 +192,7 @@ def _describe_table(path):
     # square, with or without a column of labels
     n, n_cols = table.shape
     labelled = n_cols == n + 1 and (0 in text or str(table.columns[0]).startswith('Unnamed'))
-    if n >= 3 and (labelled or (n_cols == n and not text)):
+    if len(names) == 1 and n >= 3 and (labelled or (n_cols == n and not text)):
         matrix = table.iloc[:, 1:] if labelled else table
         for c in matrix.columns: _as_numbers(matrix[c], f'column "{c}"', _first_row(info))
         if labelled: read['index_col'] = 0
@@ -158,10 +208,15 @@ def _describe_table(path):
 
     # the column whose names fit an atlas best holds the region names
     def best(names): return max((_score(names, r) for _, _, r in all_atlases()), default=0)
-    names = {i: best(table.iloc[:, i].dropna().astype(str)) for i in text}
-    name_column = max(names, key=names.get) if names else None
+    # or with left or right from a column that says nothing else, if the names do not say it
+    side = next((i for i in text if all(str(v).strip().lower() in SIDES for v in table.iloc[:, i])), None)
+    def region_names(i, side):
+        return [str(v) if side is None else f'{s}_{v}' for s, v in zip(table.iloc[:, side or 0], table.iloc[:, i])]
+    scores = {(i, s): best([n for n in region_names(i, s) if n != 'nan'])
+              for s in dict.fromkeys([None, side]) for i in text if i != side or s is None}
+    name_column, side = max(scores, key=scores.get) if scores else (None, None)
     header = [str(table.columns[i]) for i in numeric]
-    if best(header) > (names[name_column] if names else 0):
+    if best(header) > (scores[name_column, side] if scores else 0):
         # rows are called by their first text column, such as the subject
         ids = [str(v) for v in table.iloc[:, text[0]]] if text else None
         return {**info, 'wide': True, 'names': header, 'value_columns':
@@ -174,8 +229,12 @@ def _describe_table(path):
     values = [i for i in numeric if not counts(i)] or numeric
     columns = [c if isinstance(c, str) else int(c) for c in table.columns]
     label = (lambda i: columns[i]) if read.get('header', 0) is not None else (lambda i: f'column {i + 1}')
-    return {**info, 'wide': False, 'columns': columns, 'name_column': name_column,
-            'names': [] if name_column is None else [str(v) for v in table.iloc[:, name_column]],
+    regions = [] if name_column is None else region_names(name_column, side)
+    if len(names) > 1:
+        if not regions: raise FileError('two tables can only be used together if they have region names.')
+        twice = next((r for r, k in Counter(regions).items() if k > 1), None)
+        if twice: raise FileError(f'"{twice}" is in both tables. put left or right in the names or in a column of its own, or use one table at a time.')
+    return {**info, 'wide': False, 'columns': columns, 'name_column': name_column, 'side_column': side, 'names': regions,
             'value_columns': [{'index': i, 'label': label(i)} for i in values]}
 
 
@@ -289,22 +348,23 @@ def _describe_gifti(folder, names):
 
 def read_files(folder, names):
     """Describes the uploaded files as a dictionary, which is all that the other functions need."""
-    types = {n: file_type(n) for n in names}
-    for n, t in types.items():
-        if n.lower().endswith('.xls'): raise FileError(f'{n}: this is the old Excel format. save it as .xlsx or CSV.')
-        if t is None: raise FileError(f'{n}: this type of file is not supported. use one of {", ".join(TYPES)}.')
-    if all('.gii' in t for t in types.values()):
-        info = _describe_gifti(folder, names)
+    types = [check_type(n) for n in names]
+    if all('.gii' in t for t in types): info = _describe_gifti(folder, names)
+    elif len(names) <= 2 and all(t in TABLE_TYPES for t in types): info = _describe_table(folder, names)
     elif len(names) > 1:
-        raise FileError('upload one file at a time. only GIfTI files go together (left and right hemisphere).')
-    else:
-        path, t = folder / names[0], types[names[0]]
-        read = _describe_table if t in TABLE_TYPES else _describe_npy if t == '.npy' else _describe_nifti
-        info = read(path)
+        raise FileError('upload one file at a time. only those of the left and right hemisphere go together, as two tables or as GIfTI files.')
+    else: info = (_describe_npy if types[0] == '.npy' else _describe_nifti)(folder / names[0])
     return {'notes': [], **info, 'files': names}
 
 
 ### MATCHING WITH ATLASES ###
+
+def missing_side(info):
+    """'left' or 'right' if a table only has regions of the other hemisphere, which often is in a second one."""
+    if info['kind'] != 'table' or len(info['files']) > 1: return None
+    sides = {t for n in info['names'] for t in _simplify(n).split() if t in ('l', 'r')}
+    return {'l': 'right', 'r': 'left'}[sides.pop()] if len(sides) == 1 else None
+
 
 def is_matrix(info):
     return info['kind'] == 'matrix' or bool(info.get('matrix'))
@@ -358,9 +418,19 @@ def _hints(unknown, atlas_regions):
     simple = {_simplify(r): r for r in atlas_regions}
     hints = {}
     for name in unknown[:200]:
-        close = simple.get(_simplify(name)) or next(iter(get_close_matches(name, atlas_regions, 1, 0.8)), None)
+        plain = _simplify(name)
+        # a name without its hemisphere can be two regions
+        both = [simple.get(' '.join(sorted([*plain.split(), s]))) for s in 'lr']
+        close = simple.get(plain) or (' or '.join(both) if all(both) else None) or next(iter(get_close_matches(name, atlas_regions, 1, 0.8)), None)
         if close: hints[name] = close
     return hints
+
+
+def _explain(hints, atlas):
+    """What is different in the names, from the first hint."""
+    mine, theirs = next(iter(hints.items()))
+    if ' or ' in theirs: return f'the names do not say left or right: "{mine}" can be {theirs}. add it to the names, or in a column of its own.'
+    return f'the names are written differently: "{mine}" is "{theirs}" in {atlas}.'
 
 
 def category_of(plot, atlas, category=None):
@@ -374,7 +444,7 @@ def category_of(plot, atlas, category=None):
 def _values(folder, info, column):
     """Values of the chosen column, in the order of info['names']."""
     if info['kind'] == 'npy': return np.load(folder / info['files'][0]).ravel().astype(float)
-    table = _read(folder / info['files'][0], info['read'])
+    table = _read_table(folder, info)
     if info['wide']: return table.select_dtypes('number').iloc[column].reindex(info['names']).to_numpy(dtype=float)
     label = next(c['label'] for c in info['value_columns'] if c['index'] == column)
     return _as_numbers(table.iloc[:, column], f'column "{label}"', _first_row(info)).to_numpy()
@@ -427,9 +497,7 @@ def match(folder, info, plot, atlas, column=None, rename=False, category=None):
         out['error'] = (f'none of the {plural(len(set(names)), "name")} in the file match {atlas}. ' if names else
                         f'the file has {plural(n, "row")} and no region names, but {atlas} has {len(atlas_regions)} regions. ')
         hints = _hints(list(dict.fromkeys(names)), atlas_regions)
-        if hints:
-            mine, theirs = next(iter(hints.items()))
-            out['error'] += f'the names are written differently: "{mine}" is "{theirs}" in {atlas}.'
+        if hints: out['error'] += _explain(hints, atlas)
         elif names: out['error'] += f'yours look like "{names[0]}", the ones in the atlas like "{atlas_regions[0]}".'
         return out
 
@@ -520,11 +588,9 @@ def no_suggestion(info):
         _, atlas, size = min((abs(len(r) - n), a, len(r)) for _, _, a, r in options)
         return {'problem': f'{what}, and no atlas has {n} regions. the closest is {atlas} with {size}.'}
     plot, category, atlas, _, hints = max(((*o, _hints(list(dict.fromkeys(names)), o[3])) for o in options),
-                                          key=lambda x: len(x[4]) / len(x[3]))
+                                          key=lambda x: len(x[4]) / len(set(names)) + len(x[4]) / len(x[3]))
     if hints:
-        mine, theirs = next(iter(hints.items()))
-        return {'problem': f'none of the {plural(len(set(names)), "name")} match an atlas. they look like {atlas}, but are '
-                           f'written differently: "{mine}" is "{theirs}" in yabplot.', 'plot': plot, 'atlas': atlas,
-                'category': category}
+        return {'problem': f'none of the {plural(len(set(names)), "name")} match an atlas. the closest is {atlas}. '
+                           + _explain(hints, atlas), 'plot': plot, 'atlas': atlas, 'category': category}
     return {'problem': f'none of the {plural(len(set(names)), "name")} match an atlas (the first one is "{names[0]}"). '
                        'choose an atlas to see its names.'}

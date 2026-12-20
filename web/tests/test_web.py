@@ -21,7 +21,8 @@ import atlases
 import detect
 import options
 import render
-from jobs import find_problem
+from counts import Counts
+from jobs import Job, Queue, find_problem
 from samples import SAMPLES
 
 
@@ -52,6 +53,25 @@ def test_renames():
     names = ['lh_cuneus_thickness', 'rh-Precuneus', 'L_cuneu', 'L_insula', 'lh_insula']
     assert detect.renames(names, atlases.regions('cortical', 'aparc')) == {
         'lh_cuneus_thickness': 'L_cuneus', 'rh-Precuneus': 'R_precuneus'}
+
+
+@pytest.mark.parametrize("files, n", [
+    # aparcstats2table writes a table for each hemisphere, with a row per person. eTIV is in both
+    ({'lh.txt': 'lh.aparc\tlh_cuneus_area\tlh_insula_area\teTIV\nmean\t1\t2\t9\n',
+      'rh.txt': 'rh.aparc\trh_cuneus_area\trh_insula_area\teTIV\nmean\t3\t4\t9\n'}, 4),
+    ({'l.csv': 'region,t\nlh_cuneus,1\nlh_insula,2\n', 'r.csv': 'region,t\nrh_cuneus,3\nrh_insula,4\n'}, 4),
+    ({'sides.csv': 'label,hemi,t\ncuneus,left,1\ninsula,left,2\ncuneus,right,3\ninsula,right,4\n'}, 4)])
+def test_left_and_right(tmp_path, monkeypatch, files, n):
+    """Verify that two tables, or a column for the hemisphere, give every region its value, and that the python code does
+    the same."""
+    monkeypatch.chdir(tmp_path)
+    for name, text in files.items(): Path(name).write_text(text)
+    info = detect.read_files(tmp_path, list(files))
+    fit = detect.match(tmp_path, info, 'cortical', 'aparc', rename=True)
+    assert fit['known'] == n and not fit['error']
+    names = {}
+    exec(options.python_code('cortical', 'aparc', info, fit, {}, column=info['value_columns'][0]['index']).split('yab.plot_cortical')[0], names)
+    assert {k: v for k, v in names['data'].items() if k != 'eTIV' and k != 'index'} == {'L_cuneus': 1, 'L_insula': 2, 'R_cuneus': 3, 'R_insula': 4}
 
 
 @pytest.mark.parametrize("plot", options.PLOTS)
@@ -197,6 +217,42 @@ def test_gpu_reset_is_a_failed_render(tmp_path):
     assert 'graphics card' in find_problem(tmp_path, 0)
     log.write_text('some other message')
     assert 'memory' in find_problem(tmp_path, -9)
+
+
+def test_load_is_what_a_new_figure_waits_for(tmp_path):
+    """Verify that the figures before a new one are counted with the seconds they have left, also one whose 3D view is
+    still being made, but not the last one of the same page, which a new one replaces."""
+    queue, now = Queue(tmp_path, max_waiting=2), time.time()
+    for created, state, scene, started in [(1, 'done', 'done', 0), (2, 'done', 'making', now - 6), (3, 'queued', 'waiting', None), (4, 'queued', 'waiting', None)]:
+        job = Job(tmp_path, [], 10, id=str(created), state=state, scene=scene, created=created, started=started)
+        queue.jobs[job.id] = job
+    assert queue.before() == {'ahead': 3, 'wait': 24} and queue.busy()
+    assert queue.before(mine='4') == {'ahead': 2, 'wait': 14}
+    status = queue.status(queue.jobs['3'])
+    assert (status['ahead'], status['wait']) == (1, 4)
+    # the page about the server has the numbers of a day, the last hour at the end
+    for what, waited, hours_ago in [('done', 0, 30), ('done', 8, 1.5), ('done', 2, 0), ('refused', 0, 0)]:
+        queue.note(what, waited, took=5)
+        queue.past[-1]['at'] -= hours_ago * 3600
+    day = queue.last_day()
+    assert day['hours'] == [0] * 22 + [1, 1] and (day['done'], day['refused'], day['waited'], day['longest']) == (2, 1, 5, 8)
+
+
+def test_totals_survive_a_restart(tmp_path):
+    """Verify that a server adds to the totals of the one before it, also while both run, that a damaged table is not
+    overwritten, and that nothing is kept without the folder."""
+    old, new = Counts(tmp_path), Counts(tmp_path)
+    Queue(tmp_path, counts=old).note('done', 8, 5, ['plot cortical', 'atlas aparc'])
+    Queue(tmp_path, counts=new).note('done', 2, 5, ['plot voxelwise'])
+    old.save(), new.save()
+    totals = Counts(tmp_path).totals()
+    assert (totals['done'], totals['waited'], totals['longest']) == (2, 5, 8) and len(totals['months']) == 1
+    assert sorted(totals['plots']) == [['cortical', 1], ['voxelwise', 1]] and totals['atlases'] == [['aparc', 1]]
+    (tmp_path / 'counts.csv').write_text('damaged\n1')
+    new.add({'page opened': 1})
+    new.save()
+    assert (tmp_path / 'counts.csv').read_text() == 'damaged\n1' and new.new
+    assert Counts(tmp_path / 'missing').totals() is None and not (tmp_path / 'missing').exists()
 
 
 def test_online_leaves_out_heavy_atlases():

@@ -21,6 +21,8 @@ this opens http://127.0.0.1:8000. use `--port` for another port and `--no-browse
 | volume (`.nii`, `.nii.gz`) | voxelwise, vertexwise (`project_vol2surf`), tracts (`project_vol2tract_atlas`) |
 | surface values, left and right together (`.gii`, `.gii.gz`) | vertexwise |
 
+the left and right hemisphere can be two tables, as `aparcstats2table` writes them, or a column of their own (`left`, `lh`, `L`).
+
 names written differently from the atlas (`lh_bankssts_thickness`, `Left Thalamus`) can be renamed after you check the list, and the renaming is part of the python code. other names that do not match are listed and left out. the names of every atlas can be listed on the page, and downloaded as a csv to fill in. of an Excel file, the first sheet with data is read. without names, the rows must be in the order of `yab.get_atlas_regions`. surface values that are not on the built-in brains (32492 vertices per hemisphere) need their `.surf.gii` files too.
 
 "only values" leaves out values below or above a limit before yabplot gets them, e.g. all under 1 in a volume. what is left out is drawn as no data.
@@ -30,7 +32,7 @@ not included: custom atlases, a background brain from a mask (`load_nii_as_mesh`
 ## how it works
 
 - `detect.py` reads the file and compares it with every atlas, using the region names in `atlases.json`
-- `options.py` lists the controls of each plot and writes the python code. defaults are read from the yabplot functions, except for `START`: the lateral and medial views, viridis, and white for no data. four views are drawn in two rows, where yabplot puts them in one
+- `options.py` lists the controls of each plot and writes the python code. all that is done to the data is in that code, also joining tables, renaming and "only values". defaults are read from the yabplot functions, except for `START`: the lateral and medial views, viridis, and white for no data. four views are drawn in two rows, where yabplot puts them in one
 - `jobs.py` runs that code in a separate process (`render.py`), one at a time. the page shows the figure as soon as it is drawn, and gets the 3D view, which the same process makes after it, in the background
 - `app.py` is the server, `static/` the page, `samples.py` downloads the data of the examples and draws their pictures on the first page (`static/pictures/`)
 - `static/sources.html` gives the licence of every atlas and of the example data, and what to cite. the atlases are from yabplot-data's `licenses/`
@@ -66,6 +68,12 @@ uv run --project web web/samples.py       # draw the pictures of the examples ag
 ## online
 
 `--online` gives the limits of a public server: no atlases whose figure takes over 2 minutes without a graphics card (`bundleseg_large`, `xtract_large` and all `hcp1065`, see `HEAVY` in `atlases.py`), uploads up to 100 MB, renders stopped after 5 minutes, at most 5 waiting, files deleted after 15 minutes without use, and a note on the page that says so.
+
+next to the plot button, the online page says how busy the server is: "free now", or how many figures are before a new one and about how long they take (`/api/load`, from the queue and `SECONDS`). it asks again every 10 seconds while the page is visible. "server load" in the menu (`static/server.html`, `/api/server`) has that and the numbers of the last 24 hours, which start from zero when the server does.
+
+with `--counts FOLDER` the app also keeps totals per day (`counts.py`): page opens, figures, failures, waiting times, plot types and atlases, in one table, `counts.csv`. nothing about visitors or their files is kept, and the page says so. the image uses `/data`: on Serve, add that mount path in the project (Settings, Storage) and choose it in the app's settings. the log says whether the totals are kept, and without the folder the page leaves them out. to start again from zero, delete `counts.csv`.
+
+if Serve gives the app other resources, change the sentence about them in `static/server.html`.
 
 `Dockerfile` runs the app like that, with the atlases and the example data inside the image. from the root of the repo:
 

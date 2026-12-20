@@ -23,8 +23,9 @@
     <nav>
       <!-- in a new tab, as leaving the page deletes the file -->
       <a href="sources.html" target="_blank">citation</a>
+      <a href="server.html" target="_blank">server load</a>
       <a href="https://teanijarv.github.io/yabplot/" target="_blank">docs</a>
-      <a href="https://github.com/teanijarv/yabplot" target="_blank">github</a>
+      <a class="wide" href="https://github.com/teanijarv/yabplot" target="_blank">github</a>
       <a href="https://github.com/teanijarv/yabplot/issues/new" target="_blank">report a problem</a>
       <button id="theme" type="button"></button>
     </nav>
@@ -42,10 +43,10 @@
       <label id="drop">
         <input id="file" type="file" multiple>
         <span>drop a file here, or <u>choose one</u></span>
-        <small>table or matrix (csv, tsv, xlsx, npy), volume (nii), surface values (gii, left and right together)<span id="limit"></span></small>
+        <small>table or matrix (csv, tsv, xlsx, npy), volume (nii), surface values (gii). left and right can be two files<span id="limit"></span></small>
       </label>
       <p id="privacy" hidden><b>do not upload sensitive data</b>, or anything that could identify a person. your file is only used to
-        draw your figures, and deleted when you close the page or after <span id="keep"></span> without use.</p>
+        draw your figures, and deleted when you close the page or after <span id="keep"></span> without use. <a href="server.html#counted" target="_blank">what is counted</a></p>
       <p id="upload-message" role="status"></p>
       <p class="center"><button id="no-data" type="button" class="link">no file? draw an atlas without data</button></p>
       <h3>or start from an example</h3>
@@ -65,8 +66,8 @@
                 <p id="file-message" role="status"></p>
                 <label id="column-field" class="field" hidden><span>values</span><select id="column"></select></label>
                 <label id="add-field" hidden>
-                  <input id="add" type="file" multiple accept=".gii,.gz">
-                  <span><u>add surface files</u></span>
+                  <input id="add" type="file" multiple>
+                  <span><u id="add-text"></u></span>
                 </label>
               </div>
             </li>
@@ -96,6 +97,7 @@
           <p>
             <span id="stale" hidden>the options have changed</span>
             <span id="progress" role="status"></span>
+            <span id="load" hidden></span>
           </p>
           <button id="cancel" type="button" hidden>cancel</button>
           <button id="render" type="submit">plot</button>

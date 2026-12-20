@@ -11,12 +11,15 @@ import os
 import re
 import secrets
 import shutil
+import statistics
 import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from yabplot.data import GOODBOY
+
+from counts import LONGEST, Counts
 
 RENDER = Path(__file__).parent / 'render.py'
 FIGURE, SCENE = 'figure.png', 'scene.glb.gz'
@@ -31,6 +34,8 @@ NOT_LOADED = re.compile(r'failed to load \w+ mesh.*')
 class Job:
     folder: Path
     resources: list
+    expected: float = 0  # rough seconds until it is done
+    kinds: list = field(default_factory=list)  # what it is in the totals, e.g. 'plot cortical'
     id: str = field(default_factory=lambda: secrets.token_urlsafe(16))
     state: str = 'queued'  # queued, running, done, failed, cancelled
     error: str = None
@@ -46,6 +51,9 @@ class Job:
     def working(self):
         """True until the job gives its place to the next one."""
         return self.state in ('queued', 'running') or self.scene == 'making'
+
+    def seconds_left(self):
+        return max(1, self.expected - (time.time() - self.started if self.started else 0))
 
     def status(self):
         missing = [r for r in self.resources if not is_downloaded(r)] if self.state == 'running' else []
@@ -80,23 +88,48 @@ def find_problem(folder, returncode, script='plot', output=FIGURE):
 
 
 class Queue:
-    def __init__(self, root, at_once=1, timeout=20 * 60, max_waiting=None):
+    def __init__(self, root, at_once=1, timeout=20 * 60, max_waiting=None, counts=None):
         self.root, self.jobs, self.tasks = root, {}, set()
         self.slots = asyncio.Semaphore(at_once)
         self.timeout, self.max_waiting = timeout, max_waiting
+        self.since, self.past, self.counts = time.time(), [], counts or Counts()
 
     def busy(self):
         """True if no more renders can wait."""
         waiting = sum(j.state == 'queued' for j in self.jobs.values())
         return self.max_waiting is not None and waiting >= self.max_waiting
 
-    def status(self, job):
-        """The state of a job, with the number of renders before it."""
-        ahead = sum(j.working() and j.created < job.created for j in self.jobs.values())
-        return {**job.status(), 'ahead': ahead if job.state == 'queued' else 0}
+    def before(self, job=None, mine=None):
+        """The number of renders before a job and about how many seconds they take. without a job: before a new one,
+        which takes the place of `mine`, the last one of that page."""
+        first = [j for j in self.jobs.values() if j.working() and j.id != mine and (job is None or j.created < job.created)]
+        return {'ahead': len(first), 'wait': round(sum(j.seconds_left() for j in first))}
 
-    def add(self, code, scene_code, files, resources):
-        job = Job(self.root / secrets.token_hex(8), resources, scene='waiting' if scene_code else None)
+    def status(self, job):
+        """The state of a job, with what is before it."""
+        return {**job.status(), **(self.before(job) if job.state == 'queued' else {'ahead': 0, 'wait': 0})}
+
+    def note(self, what, waited=0, took=0, kinds=()):
+        """Remembers for a day that a figure was done, failed or refused, and adds it to the totals."""
+        self.past.append({'at': time.time(), 'what': what, 'waited': waited, 'took': took})
+        done = {'seconds waited': waited, 'seconds drawing': took, LONGEST: waited, **dict.fromkeys(kinds, 1)}
+        self.counts.add({f'figures {what}': 1, **(done if what == 'done' else {})})
+
+    def last_day(self):
+        """Numbers of the last 24 hours, or since the server started: how many figures, their usual seconds of waiting
+        and drawing, and the figures of each hour, the last 60 minutes at the end."""
+        now = time.time()
+        past = [p for p in self.past if now - p['at'] < 24 * 3600]
+        done = [p for p in past if p['what'] == 'done']
+        hours = [0] * 24
+        for p in done: hours[23 - int((now - p['at']) // 3600)] += 1
+        usual = lambda key: round(statistics.median(p[key] for p in done)) if done else None
+        return {'since': self.since, 'hours': hours, 'done': len(done), 'took': usual('took'), 'waited': usual('waited'),
+                'longest': round(max((p['waited'] for p in done), default=0)),
+                **{what: sum(p['what'] == what for p in past) for what in ('failed', 'refused')}}
+
+    def add(self, code, scene_code, files, resources, expected=0, kinds=()):
+        job = Job(self.root / secrets.token_hex(8), resources, expected, kinds, scene='waiting' if scene_code else None)
         job.folder.mkdir(parents=True)
         (job.folder / 'plot.py').write_text(code, encoding='utf-8')
         if scene_code: (job.folder / 'scene.py').write_text(scene_code, encoding='utf-8')
@@ -135,6 +168,7 @@ class Queue:
                     if (job.folder / 'plot.json').exists():
                         job.warnings = json.loads((job.folder / 'plot.json').read_text())['warnings']
                     job.state = 'failed' if job.error else 'done'
+                    self.note(job.state, job.started - job.created, job.ended - job.started, job.kinds)
                     if job.error or not job.scene: return
                     job.scene = 'making'
                     stopped = await self._wait_for(job, 'scene.json')
@@ -159,7 +193,8 @@ class Queue:
         if job.process and job.process.returncode is None: job.process.kill()
 
     def forget(self, older_than):
-        """Deletes the files of finished jobs."""
+        """Deletes the files of finished jobs, and the numbers that are more than a day old."""
+        self.past = [p for p in self.past if time.time() - p['at'] < 24 * 3600]
         for job in [j for j in self.jobs.values() if j.ended and time.time() - j.ended > older_than]:
             shutil.rmtree(job.folder, ignore_errors=True)
             del self.jobs[job.id]
