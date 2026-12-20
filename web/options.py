@@ -1,7 +1,8 @@
 """
 The controls of each plot, and the python code that draws the figure.
 
-Only the kind of each control is described here. Names and defaults are the ones of the yabplot functions.
+Only the kind of each control is described here. Names and defaults are the ones of the yabplot functions,
+apart from the few in START.
 """
 
 import inspect
@@ -27,6 +28,12 @@ CATEGORIES = {'cortical': ['cortical'], 'subcortical': ['subcortical'], 'tracts'
 DEFAULT_ATLAS = {'cortical': 'aparc', 'subcortical': 'aseg', 'tracts': 'xtract_tiny', 'connectome': 'aparc'}
 
 VIEWS = list(get_view_configs(None))
+# where the app starts from something else than yabplot: half the views, as they take time, one colormap, and
+# white for no data in every plot. the python code on the page has them written out
+START = {'views': ['left_lateral', 'right_lateral', 'left_medial', 'right_medial'],
+         'cmap': 'viridis', 'edge_cmap': 'viridis', 'nan_color': '#ffffff'}
+# every view of a connectome has both hemispheres, so the medial ones are the lateral ones again
+CONNECTOME_VIEWS = ['left_lateral', 'right_lateral', 'superior', 'anterior']
 STYLES = ['default', 'matte', 'sculpted', 'soft', 'flat', 'toon']
 BMESHES = yab.get_available_resources('bmesh')
 # a volume can only be sampled where the cortex really is, so not on the inflated meshes
@@ -51,8 +58,8 @@ def control(param, kind, label, **extra):
     return {'param': param, 'kind': kind, 'label': label, **extra}
 
 
-def _camera():
-    return [control('views', 'views', 'views'),
+def _camera(**extra):
+    return [control('views', 'views', 'views', **extra),
             control('layout', 'pair', 'layout', names=['rows', 'columns'], integer=True, min=1, max=8, more=True),
             control('figsize', 'pair', 'figure size, inches', names=['width', 'height'], min=1, max=40, more=True),
             control('zoom', 'number', 'zoom', min=0.1, max=10, step=0.1, more=True),
@@ -79,7 +86,8 @@ def _brain(param='bmesh', none=True):
             control('bmesh_style', 'choice', 'brain style', choices=['default', 'glass'], more=True)]
 
 
-# 'when' limits a control to figures with or without data, 'needs' to figures where another control is on
+# 'when' limits a control to figures with or without data, 'needs' to figures where another control is on, and
+# 'start' is where it starts in this plot, if not from START or yabplot's default
 CONTROLS = {
     'cortical': [
         control('cmap', 'cmap', 'colormap', when='data'),
@@ -90,10 +98,11 @@ CONTROLS = {
         *_labels('region names'),
         control('nan_color', 'color', 'color of no data', more=True),
         control('proc_vertices', 'choice', 'region edges', choices=['sharp', 'blur', None],
-                names=['sharp', 'blur', 'as is'], more=True, when='data'),
+                names=['sharp', 'blur', 'none'], more=True, when='data'),
     ],
     'subcortical': [
-        control('cmap', 'cmap', 'colormap'),
+        control('cmap', 'cmap', 'colormap', when='data'),
+        control('cmap', 'cmap', 'colormap', when='nodata', start=None),  # the colors of the atlas
         control('vminmax', 'limits', 'color limits', when='data'),
         *_camera(), *_look(), *_labels('region names'), *_brain(),
         control('nan_color', 'color', 'color of no data', more=True, when='data'),
@@ -117,7 +126,7 @@ CONTROLS = {
         control('edge_cmap', 'cmap', 'edge colormap', when='data'),
         control('edge_vminmax', 'limits', 'edge color limits', when='data'),
         control('directed', 'bool', 'directed', when='data'),
-        *_camera(), *_look(), *_labels('node names', when='data'), *_brain('bmesh_type', none=False),
+        *_camera(start=CONNECTOME_VIEWS), *_look(), *_labels('node names', when='data'), *_brain('bmesh_type', none=False),
         control('edge_color', 'color', 'one color for all edges', optional=True, more=True, when='data'),
         control('edge_alpha', 'number', 'edge opacity', min=0, max=1, step=0.05, more=True, when='data'),
         control('edge_thickness', 'word_or_number', 'edge thickness', word='weight', min=0, max=20, more=True,
@@ -149,13 +158,15 @@ CONTROLS = {
     ],
 }
 
-# rough seconds of a figure in the app's image with 2 cores (as on SciLifeLab Serve), measured 2026-12-19, for the
-# time shown before plotting: a start, then each view, more with labels. tracts by the size of the atlas. the page
+# rough seconds of a figure on SciLifeLab Serve (2 cores), measured 2026-12-20, for the time shown before plotting and
+# while the figure is drawn: a start, then each view, more with labels. tracts by the size of the atlas. the page
 # corrects them by how long its own figures took
-SECONDS = {'start': {'cortical': 4, 'subcortical': 2, 'connectome': 2, 'voxelwise': 4, 'vertexwise': 2.5, 'tracts': 4},
-           'view': {'cortical': 1.1, 'subcortical': 0.9, 'connectome': 0.9, 'voxelwise': 0.9, 'vertexwise': 1},
-           'tracts': {'tiny': 4.5, 'small': 7, 'medium': 15, 'large': 24}, 'labels': 1.5, 'scene': 4}
+SECONDS = {'start': {'cortical': 2, 'subcortical': 1.5, 'connectome': 1, 'voxelwise': 2, 'vertexwise': 1.5, 'tracts': 4},
+           'view': {'cortical': 1.4, 'subcortical': 1, 'connectome': 1.1, 'voxelwise': 3, 'vertexwise': 0.9},
+           'tracts': {'tiny': 10, 'small': 12, 'medium': 19, 'large': 32}, 'labels': 1}
 
+# an edit of the data before yabplot gets it: the values outside of these limits are left out
+KEEP = control('keep', 'limits', 'only values', default=[None, None])
 # settings of the steps before the plot
 SOURCE_CONTROLS = {
     'surface': [
@@ -163,10 +174,13 @@ SOURCE_CONTROLS = {
         control('sample_at', 'choice', 'sample the volume at', choices=ANATOMICAL, function='project_vol2surf', arg='bmesh'),
         control('interpolation', 'choice', 'interpolation', choices=INTERPOLATIONS, function='project_vol2surf'),
         control('mask_medial_wall', 'bool', 'leave out the medial wall', function='project_vol2surf', more=True),
+        KEEP,
     ],
     'tracts': [
         control('interpolation', 'choice', 'interpolation', choices=INTERPOLATIONS, function='project_vol2tract_atlas'),
+        KEEP,
     ],
+    'values': [KEEP],
 }
 
 
@@ -198,12 +212,18 @@ def _for_form(ctl, value):
     return value
 
 
+def start_of(plot, ctl):
+    """The value a control starts from, as the form shows it."""
+    if 'start' in ctl: return ctl['start']
+    return START.get(ctl['param'], _for_form(ctl, default_of(PLOTS[plot], ctl['param'])))
+
+
 def source_kind(plot, info):
     """Which of SOURCE_CONTROLS a file needs for a plot."""
-    if not info: return None
+    if not info or plot == 'connectome': return None  # which has a threshold for its edges
     if plot == 'vertexwise' and (info['kind'] == 'nifti' or info.get('builtin_mesh')): return 'surface'
     if plot == 'tracts' and info['kind'] == 'nifti': return 'tracts'
-    return None
+    return 'values'
 
 
 def _source_default(ctl):
@@ -213,7 +233,7 @@ def _source_default(ctl):
 def describe():
     """Everything the page needs to draw the forms."""
     plots = {p: {'function': f.__name__,
-                 'controls': [{**c, 'default': _for_form(c, default_of(f, c['param']))} for c in CONTROLS[p]]}
+                 'controls': [{**c, 'default': start_of(p, c)} for c in CONTROLS[p]]}
              for p, f in PLOTS.items()}
     sources = {k: [{**c, 'default': _source_default(c)} for c in ctls] for k, ctls in SOURCE_CONTROLS.items()}
     stops = {}
@@ -305,9 +325,9 @@ def arguments(plot, options, has_data):
     args = {}
     for ctl in CONTROLS[plot]:
         param = ctl['param']
-        if param not in options or ctl.get('when') == ('nodata' if has_data else 'data'): continue
+        if ctl.get('when') == ('nodata' if has_data else 'data'): continue
         default = default_of(PLOTS[plot], param)
-        value = check(ctl, options[param], default)
+        value = check(ctl, options.get(param, start_of(plot, ctl)), default)
         if value != default or type(value) is not type(default): args[param] = value
         # limits are the same as a list or tuple, and 1 is the same as 1.0
         if isinstance(value, (int, float)) and not isinstance(value, bool) and value == default: args.pop(param, None)
@@ -320,6 +340,8 @@ def arguments(plot, options, has_data):
     for ctl in CONTROLS[plot]:
         if ctl.get('needs') and not args.get(ctl['needs']): args.pop(ctl['param'], None)
     n_views = len(args.get('views') or VIEWS)
+    # yabplot puts four views in a row, where they are small on a screen. also in static/brains.js
+    if n_views == 4: args.setdefault('layout', (2, 2))
     if args.get('layout') and math.prod(args['layout']) < n_views:
         rows, cols = args['layout']
         raise ValueError(f'layout: {rows} x {cols} has room for {rows * cols} views, but {n_views} are selected.')
@@ -365,6 +387,36 @@ def _rename_code(match, data):
     return ['', '# the names in the file, as yabplot calls them', 'rename = {\n' + pairs + '}', rename]
 
 
+def _cut_code(limits, data, imports, file=None, threshold=None):
+    """Code that leaves out the values outside of the limits. data: 'names' (a value per name), 'tracts' (an array per
+    name), 'array', 'surface' (lh and rh) or 'volume' (a file)."""
+    lo, hi = limits
+    if lo is None and hi is None: return []
+    if data != 'names': imports.add('import numpy as np')
+    if data == 'volume': imports.add('import nibabel as nib')
+    title = '# only values ' + ' '.join([f'from {lo}'] * (lo is not None) + [f'to {hi}'] * (hi is not None))
+    # a threshold cuts between two voxels, which looks smoother, so a limit that it covers only has to choose the side
+    if isinstance(threshold, (int, float)):
+        if lo and 0 < lo <= threshold: lo = 0
+        if hi and 0 > hi >= -threshold: hi = 0
+
+    def where(values, empty='np.nan'):
+        tests = [f'{values} {sign} {limit}' for sign, limit in (('>=', lo), ('<=', hi)) if limit is not None]
+        test = tests[0] if len(tests) == 1 else f'({tests[0]}) & ({tests[1]})'
+        return f'np.where({test}, {values}, {empty})'
+
+    test = f'value >= {lo}' if hi is None else f'value <= {hi}' if lo is None else f'{lo} <= value <= {hi}'
+    code = {
+        'names': [f'data = {{name: value for name, value in data.items() if {test}}}'],
+        'tracts': [f"data = {{name: {where('values')} for name, values in data.items()}}"],
+        'array': [f"data = {where('data')}"],
+        'surface': [f"lh, rh = ({where('values')} for values in (lh, rh))"],
+        'volume': [f'volume = nib.load({file!r})', 'values = volume.get_fdata()',
+                   f"nib.save(nib.Nifti1Image({where('values', 0)}, volume.affine), 'cut.nii')"],
+    }
+    return [title, *code[data]]
+
+
 def _read_call(info):
     """How pandas reads the table."""
     args = ', '.join([repr(info['files'][0])] + [f'{k}={v!r}' for k, v in info['read'].items()])
@@ -377,6 +429,7 @@ def python_code(plot, atlas, info, match, options, source=None, column=None, vie
     source = source or {}
     kwargs, imports, lines, args = {}, set(), [], []
     values = source_arguments(source_kind(plot, info), source)
+    plot_args = arguments(plot, options, has_data=bool(info))
 
     if plot == 'vertexwise':
         if info['kind'] == 'nifti':
@@ -393,6 +446,7 @@ def python_code(plot, atlas, info, match, options, source=None, column=None, vie
                 else:
                     imports.add('import numpy as np')
                     lines.append(f"{side} = np.full({info['vertices'][side]}, np.nan)  # no file for this hemisphere")
+        lines += _cut_code(values['keep'], 'surface', imports)
         if 'surface' in values:
             lines.append(f"lh_path, rh_path = yab.data.get_surface_paths({values['surface']!r}, 'bmesh')")
             paths = ['lh_path', 'rh_path']
@@ -401,7 +455,8 @@ def python_code(plot, atlas, info, match, options, source=None, column=None, vie
         lines.append('lh_mesh, rh_mesh = ' + _call('yab.load_vertexwise_mesh', paths + ['lh', 'rh'], {}))
         args = ['lh_mesh', 'rh_mesh']
     elif plot == 'voxelwise':
-        args = [repr(info['files'][0])]
+        lines += _cut_code(values['keep'], 'volume', imports, info['files'][0], plot_args.get('threshold'))
+        args = [repr('cut.nii' if lines else info['files'][0])]
     elif plot == 'connectome' and info:
         if info['kind'] == 'npy':
             imports.add('import numpy as np')
@@ -425,18 +480,20 @@ def python_code(plot, atlas, info, match, options, source=None, column=None, vie
             extra = {} if values['interpolation'] == 'linear' else {'interpolation': repr(values['interpolation'])}
             lines.append('data = ' + _call('yab.project_vol2tract_atlas', [repr(info['files'][0])],
                                            {'atlas': repr(atlas), **extra}))
+            lines += _cut_code(values['keep'], 'tracts', imports)
         elif info['kind'] == 'npy':
             imports.add('import numpy as np')
             lines.append(f"data = np.load({info['files'][0]!r}).ravel()")
+            lines += _cut_code(values['keep'], 'array', imports)
         else:
             imports.add('import pandas as pd')
             lines += _table_code(info, match['how'], column) + _rename_code(match, 'data')
+            lines += _cut_code(values['keep'], 'array' if match['how'] == 'order' else 'names', imports)
         kwargs['data'] = 'data'
 
     if plot in CATEGORIES: kwargs['atlas'] = repr(atlas)
     if plot == 'connectome' and all(atlas in yab.get_available_resources(c) for c in CATEGORIES[plot]):
         kwargs['category'] = repr(category)
-    plot_args = arguments(plot, options, has_data=bool(info))
     if view3d:
         # the 3D view has neither a color bar nor labels
         for k in ('layout', 'figsize', 'cbar', 'labels', 'label_style'): plot_args.pop(k, None)

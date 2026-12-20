@@ -10,15 +10,22 @@ THREE.ColorManagement.enabled = false
 
 let stop = () => {}
 
-// start: the name of one of yabplot's views, or nothing for the camera of the exported scene. without a note,
+// data: the bytes of the scene (.glb). start: the name of one of yabplot's views, or nothing for the camera of the exported scene. without a note,
 // only the scene is shown
-export async function showScene(box, url, {start = 'left_lateral', note = ''} = {}) {
+export async function showScene(box, data, {start = 'left_lateral', note = ''} = {}) {
   stop()
-  const {scene: model} = await new GLTFLoader().loadAsync(url)
+  const {scene: model} = await new GLTFLoader().parseAsync(data, '')
   const extras = model.userData
+  let layers = 0
   model.traverse(o => {
     if (!('lighting' in o.userData)) return
-    o.traverse(part => { if (part.material) part.material = vtkMaterial(part, o.userData, extras) })
+    const order = layer(o.userData) && ++layers
+    o.traverse(part => {
+      if (!part.material) return
+      part.material = vtkMaterial(part, o.userData, extras)
+      // three.js does not sort by the depth of a shader, so what is behind everything goes first
+      part.renderOrder = o.userData.depth_shader ? -1 : order && (layer(o.userData) < 0 ? order : order - 1e6)
+    })
   })
 
   const renderer = new THREE.WebGLRenderer({antialias: true})
@@ -112,6 +119,10 @@ function clip(camera, box, expansion) {
   camera.updateProjectionMatrix()
 }
 
+// the surfaces of a voxelwise plot are layers: yabplot moves their depth so far (to the front if this is negative, to the
+// back if positive) that each one is drawn over those before it, with the highest values last
+const layer = settings => settings.polygon_offset?.[0] ?? 0
+
 // a material that draws like VTK: its lighting, then the shader code of yabplot's style, unchanged
 function vtkMaterial(mesh, s, extras) {
   const old = mesh.material
@@ -143,13 +154,17 @@ function vtkMaterial(mesh, s, extras) {
       lightColor: {value: extras.lights.map(l => new THREE.Vector3(...l.color))},
       // VTK's polygon offset (yabplot uses only its units): VTK's shader adds units / 65000 to the depth, the same on
       // every computer. glPolygonOffset would give another distance in every browser, as its units depend on the depth buffer
-      depthOffset: {value: (s.polygon_offset?.[1] ?? 0) / 65000},
+      depthOffset: {value: layer(s) ? 0 : (s.polygon_offset?.[1] ?? 0) / 65000},
     },
     vertexShader: VERTEX,
-    fragmentShader: FRAGMENT.replace('#include <style>', (s.shader ?? '').replaceAll('gl_FragData[0]', 'fragColor')),
+    fragmentShader: FRAGMENT.replace('#include <style>', (s.shader ?? '').replaceAll('gl_FragData[0]', 'fragColor') + (s.depth_shader ?? '')),
     side: {front: THREE.BackSide, back: THREE.FrontSide}[s.culling] ?? THREE.DoubleSide,
-    transparent: s.opacity < 1 || s.translucent,
-    depthWrite: !(s.opacity < 1 || s.translucent),
+    // as VTK, also for opaque meshes: the copy of the brain that only writes its depth has nearly no color
+    blending: THREE.CustomBlending, blendSrcAlpha: THREE.OneFactor, blendDstAlpha: THREE.OneMinusSrcAlphaFactor,
+    // three.js draws what is transparent last, so this also puts layers in front of the brain
+    transparent: s.opacity < 1 || s.translucent || layer(s) < 0,
+    depthTest: !layer(s),
+    depthWrite: !(s.opacity < 1 || s.translucent || layer(s)),
   })
 }
 

@@ -64,15 +64,15 @@ jobs:
           else: raise SystemExit('the app did not start')
           assert options['online'], 'the image should run with --online'
 
-          sample = call('sample/cortical', {})
-          for settings in [{'upload': sample['upload'], **sample['suggestions'][0], 'options': {'views': ['left_lateral', 'left_medial']}},
-                           {'plot': 'subcortical', 'atlas': 'aseg'}, {'plot': 'tracts', 'atlas': 'xtract_tiny', 'scene': True}]:
+          sample = call('sample/cortical%20thickness', {})
+          for settings in [{'upload': sample['upload'], **sample['start']}, {'plot': 'subcortical', 'atlas': 'aseg'},
+                           {'plot': 'tracts', 'atlas': 'xtract_tiny'}]:
               job = call('render', settings)
-              while job['state'] in ('queued', 'running'):
+              while job['state'] in ('queued', 'running') or job['scene'] in ('waiting', 'making'):
                   time.sleep(1)
                   job = call(f"jobs/{job['id']}")
               print(settings['plot'], job['state'], f"{job['seconds']} s", job['error'] or '')
-              assert job['state'] == 'done', job['error']
+              assert job['state'] == job['scene'] == 'done', job['error'] or job['scene_error']
               assert not job['warnings'], job['warnings']  # e.g. PyVista's, about FXAA, when Xvfb is not running
           EOF
 

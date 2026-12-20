@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>yabplot</title>
-  <link rel="icon" href="data:,">
+  <link rel="icon" href="favicon.svg">
   <link rel="stylesheet" href="style.css">
   <script>
     // before the page is drawn, so that it does not flash in the other theme
@@ -13,14 +13,15 @@
     document.documentElement.dataset.theme = dark ? 'dark' : 'light'
   </script>
   <script type="importmap">{"imports": {"three": "./vendor/three/three.module.min.js"}}</script>
+  <script type="module" src="theme.js"></script>
   <script type="module" src="app.js"></script>
 </head>
 <body>
   <header>
-    <h1><img src="logo.png" alt="yabplot: yet another brain plot"></h1>
+    <h1><a href="./"><img src="logo.png" alt="yabplot: yet another brain plot"></a></h1>
     <nav>
       <!-- in a new tab, as leaving the page deletes the file -->
-      <a href="licences.html" target="_blank">atlases and licences</a>
+      <a href="sources.html" target="_blank">sources</a>
       <a href="https://teanijarv.github.io/yabplot/" target="_blank">docs</a>
       <a href="https://github.com/teanijarv/yabplot" target="_blank">github</a>
       <button id="theme" type="button"></button>
@@ -49,73 +50,74 @@
     </div>
 
     <form id="work" autocomplete="off" hidden>
-      <ol id="steps">
-        <li class="step">
-          <span class="num">1</span>
-          <div>
-            <p class="head"><b>your file</b><button id="reset" type="button" class="link">use another file</button></p>
-            <p id="file-names"></p>
-            <p id="file-summary" class="quiet"></p>
-            <p id="file-message" role="status"></p>
-            <label id="column-field" class="field" hidden><span>values</span><select id="column"></select></label>
-            <label id="add-field" hidden>
-              <input id="add" type="file" multiple accept=".gii,.gz">
-              <span><u>add surface files</u></span>
-            </label>
-          </div>
-        </li>
-        <li class="step">
-          <span class="num">2</span>
-          <div>
-            <p class="head"><b>what to draw</b><button id="plot-toggle" type="button" class="link" aria-expanded="false" aria-controls="plot-editor">change</button></p>
-            <p id="plot-summary"></p>
-            <div id="plot-editor" hidden>
-              <p id="problem" class="bad" hidden></p>
-              <label class="field"><span>type</span><select id="plot"></select></label>
-              <label id="atlas-field" class="field"><span>atlas</span><select id="atlas"></select></label>
-              <p id="reason" class="quiet"></p>
-              <details id="atlas-names"><summary></summary><a id="template" download>download a csv with these names</a><ul></ul></details>
-              <div id="match" role="status"></div>
-            </div>
-          </div>
-        </li>
-        <li class="step now">
-          <span class="num">3</span>
-          <div>
-            <p class="head"><b>how it looks</b></p>
-            <p class="quiet">the options under the figure</p>
-          </div>
-        </li>
-      </ol>
+      <div id="side">
+        <div id="options">
+          <ol id="steps">
+            <li class="step">
+              <span class="num">1</span>
+              <div>
+                <p class="head"><b>your file</b><button id="reset" type="button" class="link">use another file</button></p>
+                <p id="file-names"></p>
+                <p id="file-summary" class="quiet"></p>
+                <p id="file-message" role="status"></p>
+                <label id="column-field" class="field" hidden><span>values</span><select id="column"></select></label>
+                <label id="add-field" hidden>
+                  <input id="add" type="file" multiple accept=".gii,.gz">
+                  <span><u>add surface files</u></span>
+                </label>
+              </div>
+            </li>
+            <li class="step">
+              <span class="num">2</span>
+              <div>
+                <p class="head"><b>what to draw</b><button id="plot-toggle" type="button" class="link" aria-expanded="false" aria-controls="plot-editor">change</button></p>
+                <p id="plot-summary"></p>
+                <div id="plot-editor" hidden>
+                  <p id="problem" class="bad" hidden></p>
+                  <label class="field"><span>type</span><select id="plot"></select></label>
+                  <label id="atlas-field" class="field"><span>atlas</span><select id="atlas"></select></label>
+                  <p id="reason" class="quiet"></p>
+                  <details id="atlas-names"><summary></summary><a id="template" download>download a csv with these names</a><ul></ul></details>
+                  <div id="match" role="status"></div>
+                </div>
+              </div>
+            </li>
+          </ol>
+
+          <section id="look" aria-labelledby="look-title">
+            <p class="head"><span class="num">3</span><b id="look-title">how it looks</b><button id="defaults" type="button" class="link">back to defaults</button></p>
+            <div id="controls"></div>
+          </section>
+        </div>
+        <div id="actions">
+          <p>
+            <span id="stale" hidden>the options have changed</span>
+            <span id="progress" role="status"></span>
+          </p>
+          <button id="cancel" type="button" hidden>cancel</button>
+          <button id="render" type="submit">plot</button>
+        </div>
+      </div>
 
       <div id="result">
         <div id="tabs" role="tablist" hidden>
           <button id="tab-figure" role="tab" type="button" aria-controls="figure" aria-selected="true">figure</button>
           <button id="tab-scene" role="tab" type="button" aria-controls="scene" aria-selected="false">3d view</button>
           <button id="tab-code" role="tab" type="button" aria-controls="code-panel" aria-selected="false">python code</button>
-          <span id="stale" hidden>the options have changed since this figure</span>
           <a id="download" download="figure.png">download png</a>
         </div>
         <p id="error" role="alert" hidden></p>
-        <div id="figure" role="tabpanel" aria-labelledby="tab-figure"><p class="quiet">the figure will be shown here.</p></div>
-        <div id="scene" role="tabpanel" aria-labelledby="tab-scene" hidden></div>
-        <div id="code-panel" role="tabpanel" aria-labelledby="tab-code" hidden>
-          <p class="quiet">this is the code that drew the figure. run it next to your file to get the same one. <button id="copy" type="button" class="link">copy</button></p>
-          <pre><code id="code"></code></pre>
+        <div id="stage">
+          <div id="figure" role="tabpanel" aria-labelledby="tab-figure"></div>
+          <div id="scene" role="tabpanel" aria-labelledby="tab-scene" hidden></div>
+          <div id="code-panel" role="tabpanel" aria-labelledby="tab-code" hidden>
+            <p class="quiet">this is the code that drew the figure. run it next to your file to get the same one. <button id="copy" type="button" class="link">copy</button></p>
+            <pre><code id="code"></code></pre>
+          </div>
+          <div id="loading" hidden><div id="brains"></div><p id="loading-text"></p></div>
         </div>
         <ul id="warnings"></ul>
       </div>
-
-      <section id="look" aria-labelledby="look-title">
-        <div id="actions">
-          <h2 id="look-title">3 · how it looks</h2>
-          <button id="defaults" type="button" class="link">back to defaults</button>
-          <span id="progress" role="status"></span>
-          <button id="cancel" type="button" hidden>cancel</button>
-          <button id="render" type="submit">plot</button>
-        </div>
-        <div id="controls"></div>
-      </section>
     </form>
   </main>
 </body>

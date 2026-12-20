@@ -3,36 +3,44 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>yabplot: atlases and licences</title>
-  <link rel="icon" href="data:,">
+  <title>yabplot: sources</title>
+  <link rel="icon" href="favicon.svg">
   <link rel="stylesheet" href="style.css">
   <script>
     const saved = localStorage.getItem('theme')
     const dark = saved ? saved === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches
     document.documentElement.dataset.theme = dark ? 'dark' : 'light'
   </script>
+  <script type="module" src="theme.js"></script>
 </head>
 <body>
   <header>
     <h1><a href="./"><img src="logo.png" alt="yabplot: yet another brain plot"></a></h1>
     <nav>
-      <a href="https://teanijarv.github.io/yabplot/">docs</a>
-      <a href="https://github.com/teanijarv/yabplot">github</a>
+      <a href="sources.html" aria-current="page">sources</a>
+      <a href="https://teanijarv.github.io/yabplot/" target="_blank">docs</a>
+      <a href="https://github.com/teanijarv/yabplot" target="_blank">github</a>
+      <button id="theme" type="button"></button>
     </nav>
   </header>
 
   <main class="text">
-    <h2>atlases and licences</h2>
-    <p>the atlases and brain surfaces are the work of the authors below. if you publish a figure, cite the atlas you used, and yabplot:
-      Anijärv, T. E. (2026). yabplot: yet another brain plot for unified neuroimaging visualization in Python. <i>Journal of Open Source Software</i>, 11(128), 11157.
-      <a href="https://doi.org/10.21105/joss.11157">doi:10.21105/joss.11157</a></p>
-    <p>each licence links to its full text in <a href="https://github.com/teanijarv/yabplot-data">yabplot-data</a>, with where the atlas comes from and what was changed.</p>
+    <h2>sources</h2>
+    <p>if you publish a figure, cite yabplot and the atlas you used:</p>
+    <div class="cite">
+      <h3>yabplot</h3>
+      <p>Anijärv, T. E. (2026). yabplot: yet another brain plot for unified neuroimaging visualization in Python. <i>Journal of Open Source Software</i>, 11(128), 11157.
+        <a href="https://doi.org/10.21105/joss.11157">doi:10.21105/joss.11157</a></p>
+    </div>
+    <p>the atlases, brain surfaces and <a href="#examples">example data</a> are the work of the authors below.</p>
+    <p>the licence of each atlas links to its full text in <a href="https://github.com/teanijarv/yabplot-data">yabplot-data</a>, with where the atlas comes from and what was changed.</p>
 
     <h3>for non-commercial or research use only</h3>
     <ul class="list">
       <li><code>brainnetome</code> and <code>brainnetome_sc</code>: non-commercial use, with attribution and share alike</li>
       <li><code>musus100</code>, <code>musus100_dbn</code> and <code>musus100_tha</code>: research use only</li>
       <li><code>xtract</code>: made with the XTRACT protocols, which come with FSL, whose licence is for non-commercial use</li>
+      <li>the examples opioid receptors and principal gradient: non-commercial use, with attribution and share alike</li>
     </ul>
     <p>for commercial use, ask their authors.</p>
 
@@ -98,9 +106,35 @@
         <td><a href="https://doi.org/10.1093/cercor/bhr291">Van Essen et al. 2012</a>, <a href="https://doi.org/10.1038/s41592-022-01625-w">Markello et al. 2022</a></td></tr>
     </table>
 
+    <h3 id="examples">example data</h3>
+    <table>
+      <tr><th>example</th><th>from</th><th>licence</th><th>cite</th></tr>
+      <tr><td>cortical thickness</td><td><a href="https://github.com/MICA-MNI/ENIGMA">ENIGMA Toolbox</a>: schizophrenia against controls, Cohen's d</td><td>BSD 3-Clause</td>
+        <td><a href="https://doi.org/10.1016/j.biopsych.2018.04.023">van Erp et al. 2018</a>, <a href="https://doi.org/10.1038/s41592-021-01186-4">Larivière et al. 2021</a></td></tr>
+      <tr><td>subcortical volume</td><td><a href="https://github.com/MICA-MNI/ENIGMA">ENIGMA Toolbox</a>: left temporal lobe epilepsy against controls, Cohen's d, with the names of aseg</td><td>BSD 3-Clause</td>
+        <td><a href="https://doi.org/10.1093/brain/awx341">Whelan et al. 2018</a>, <a href="https://doi.org/10.1038/s41592-021-01186-4">Larivière et al. 2021</a></td></tr>
+      <tr><td>inside the brain</td><td><a href="https://github.com/MICA-MNI/ENIGMA">ENIGMA Toolbox</a>: late Parkinson's disease (Hoehn and Yahr stages 4 and 5) against controls, Cohen's d, with the names of aseg</td><td>BSD 3-Clause</td>
+        <td><a href="https://doi.org/10.1002/mds.28706">Laansma et al. 2021</a>, <a href="https://doi.org/10.1038/s41592-021-01186-4">Larivière et al. 2021</a></td></tr>
+      <tr><td>FreeSurfer names</td><td><a href="https://github.com/MICA-MNI/ENIGMA">ENIGMA Toolbox</a>: 22q11.2 deletion syndrome against controls, Cohen's d, with the names as FreeSurfer writes them</td><td>BSD 3-Clause</td>
+        <td><a href="https://doi.org/10.1038/s41380-018-0078-5">Sun et al. 2018</a>, <a href="https://doi.org/10.1038/s41592-021-01186-4">Larivière et al. 2021</a></td></tr>
+      <tr><td>connectome</td><td><a href="https://github.com/MICA-MNI/ENIGMA">ENIGMA Toolbox</a>: group structural connectivity of the Human Connectome Project</td><td>BSD 3-Clause, HCP Data Use Terms</td>
+        <td><a href="https://doi.org/10.1038/s41592-021-01186-4">Larivière et al. 2021</a>, <a href="https://doi.org/10.1016/j.neuroimage.2013.05.041">Van Essen et al. 2013</a></td></tr>
+      <tr><td>language network</td><td><a href="https://neurovault.org/collections/457/">NeuroVault 457</a>: a group task map of the Human Connectome Project, story against math</td><td>HCP Data Use Terms</td>
+        <td><a href="https://doi.org/10.1016/j.neuroimage.2013.05.033">Barch et al. 2013</a></td></tr>
+      <tr><td>white matter</td><td><a href="https://neurovault.org/collections/264/">NeuroVault 264</a>: FA of the JHU-ICBM template</td><td>CC0</td>
+        <td><a href="https://doi.org/10.1016/j.neuroimage.2007.12.035">Mori et al. 2008</a></td></tr>
+      <tr><td>opioid receptors</td><td><a href="https://github.com/netneurolab/hansen_receptors">hansen_receptors</a>: mean [11C]carfentanil PET of 204 people</td><td><a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a></td>
+        <td><a href="https://doi.org/10.1016/j.neuroimage.2020.116922">Kantonen et al. 2020</a>, <a href="https://doi.org/10.1038/s41593-022-01186-3">Hansen et al. 2022</a></td></tr>
+      <tr><td>principal gradient</td><td><a href="https://github.com/netneurolab/neuromaps">neuromaps</a>: first gradient of functional connectivity, with the medial wall left out</td><td><a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a></td>
+        <td><a href="https://doi.org/10.1073/pnas.1608282113">Margulies et al. 2016</a>, <a href="https://doi.org/10.1038/s41592-022-01625-w">Markello et al. 2022</a></td></tr>
+      <tr><td>seven networks</td><td><a href="https://github.com/ThomasYeoLab/CBIG/tree/master/stable_projects/brain_parcellation/Schaefer2018_LocalGlobal">CBIG</a>: the 200 Schaefer regions, joined into their networks</td><td>MIT</td>
+        <td><a href="https://doi.org/10.1093/cercor/bhx179">Schaefer et al. 2018</a>, <a href="https://doi.org/10.1152/jn.00338.2011">Yeo et al. 2011</a></td></tr>
+    </table>
+    <p>the tract and subcortex examples draw the atlases <code>xtract_tiny</code> and <code>tian2020_s2</code>, without data.</p>
+
     <h3>Human Connectome Project</h3>
-    <p>the brain surfaces, <code>glasser</code>, <code>hcp1065</code> and <code>xtract</code> are made from Human Connectome Project data. they are passed on to you,
-      in the figures and the 3D view, under the <a href="https://www.humanconnectome.org/study/hcp-young-adult/document/wu-minn-hcp-consortium-open-access-data-use-terms">WU-Minn HCP Open Access Data Use Terms</a>,
+    <p>the brain surfaces, <code>glasser</code>, <code>hcp1065</code>, <code>xtract</code> and the examples connectome, language network and principal gradient are made from
+      Human Connectome Project data. they are passed on to you, in the figures and the 3D view, under the <a href="https://www.humanconnectome.org/study/hcp-young-adult/document/wu-minn-hcp-consortium-open-access-data-use-terms">WU-Minn HCP Open Access Data Use Terms</a>,
       and by using them you agree to those terms. the terms ask for this acknowledgment:</p>
     <blockquote>Data were provided [in part] by the Human Connectome Project, WU-Minn Consortium (Principal Investigators: David Van Essen and Kamil Ugurbil; 1U54MH091657)
       funded by the 16 NIH Institutes and Centers that support the NIH Blueprint for Neuroscience Research; and by the McDonnell Center for Systems Neuroscience at Washington University.</blockquote>

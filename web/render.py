@@ -1,22 +1,30 @@
 """
-Runs the generated code in its own process: python render.py figure|scene
+Runs the generated code in its own process: python render.py
 
-Started by jobs.py in a folder that holds plot.py and the data files.
+Started by jobs.py in a folder that holds the data files, plot.py, which draws the figure, and scene.py, which makes
+the 3D scene (not for every plot). The figure comes first, and the page shows it while the scene is made. In one
+process the scene needs no second start of python and finds the atlas in memory.
 """
 
+import base64
+import gzip
 import json
-import sys
+import struct
 import traceback
 import warnings
 from pathlib import Path
 
+import numpy as np
 from vtkmodules.vtkCommonCore import reference
 from vtkmodules.vtkRenderingCore import VTK_RESOLVE_POLYGON_OFFSET, vtkActor, vtkMapper
 from yabplot.scene import get_view_configs
 
 
+MAX_SCENE = 200e6  # bytes, more than this is too heavy for a browser tab
+
+
 def export_scene(plotter):
-    """Saves the 3D scene as glTF. glTF has no place for yabplot's styles, so the lighting of every mesh,
+    """Saves the 3D scene as scene.glb.gz. glTF has no place for yabplot's styles, so the lighting of every mesh,
     the lights, the camera and the views are added to it as 'extras' for viewer.js."""
     view = plotter.renderers[0]  # the others hold the color bar
     actors = [a for a in view.actors.values() if isinstance(a, vtkActor) and a.GetVisibility()]
@@ -47,21 +55,52 @@ def export_scene(plotter):
     for node, settings in zip(nodes, meshes): node['extras'] = settings
 
     gltf['scenes'][0]['extras'] = scene
-    Path('scene.gltf').write_text(json.dumps(gltf))
+    return pack(gltf)
+
+
+def pack(gltf):
+    """Writes the scene as binary glTF, compressed, and returns its size before that. Positions are rounded to
+    1/256 mm and normals to 1/128, which cannot be seen but makes the file of a cortical figure 18 MB, not 72."""
+    buffers = [bytearray(base64.b64decode(b['uri'].split(',', 1)[1])) for b in gltf['buffers']]
+    for mesh in gltf['meshes']:
+        for name, steps in (('POSITION', 256), ('NORMAL', 128)):
+            if name not in mesh['primitives'][0]['attributes']: continue
+            accessor = gltf['accessors'][mesh['primitives'][0]['attributes'][name]]
+            view = gltf['bufferViews'][accessor['bufferView']]
+            values = np.frombuffer(buffers[view['buffer']], '<f4', accessor['count'] * 3,
+                                   view.get('byteOffset', 0) + accessor.get('byteOffset', 0))
+            values[:] = np.round(values * steps) / steps
+    # one binary part with all buffers, each padded to 4 bytes
+    starts, data = [], bytearray()
+    for b in buffers:
+        starts.append(len(data))
+        data += b + bytes(-len(b) % 4)
+    for view in gltf['bufferViews']: view.update(byteOffset=view.get('byteOffset', 0) + starts[view['buffer']], buffer=0)
+    gltf['buffers'] = [{'byteLength': len(data)}]
+    text = json.dumps(gltf).encode()
+    text += b' ' * (-len(text) % 4)
+    size = 28 + len(text) + len(data)
+    if size > MAX_SCENE:
+        raise RuntimeError(f'the 3D scene is too large for a browser ({size / 1e6:.0f} MB). use a smaller atlas '
+                           "or a higher threshold, or display_type='interactive' in python.")
+    with gzip.open('scene.glb.gz', 'wb', compresslevel=1) as f:
+        f.write(struct.pack('<4sIII4s', b'glTF', 2, size, len(text), b'JSON') + text)
+        f.write(struct.pack('<I4s', len(data), b'BIN\0') + data)
+    return size
 
 
 def mesh_settings(actor):
     """How VTK lights and draws a mesh: the settings of yabplot's style."""
     prop, mapper = actor.prop, actor.mapper
     shaders = actor.GetShaderProperty()
-    code = []
+    code = {'//VTK::Light::Impl': '', '//VTK::Depth::Impl': ''}
     for i in range(shaders.GetNumberOfShaderReplacements()):
         name, first, value, every = reference(''), reference(False), reference(''), reference(False)
         shaders.GetNthShaderReplacement(i, name, first, value, every)
-        # yabplot only adds code after the lighting of the fragment shader
-        if shaders.GetNthShaderReplacementTypeAsString(i) != 'Fragment' or name.get() != '//VTK::Light::Impl':
+        # yabplot only adds code after the lighting and the depth of the fragment shader
+        if shaders.GetNthShaderReplacementTypeAsString(i) != 'Fragment' or name.get() not in code:
             raise RuntimeError(f'unknown shader replacement {name.get()}')
-        code.append(value.get().removeprefix('//VTK::Light::Impl'))
+        code[name.get()] += value.get().removeprefix(name.get())
     factor, units = reference(0.0), reference(0.0)
     mapper.GetCoincidentTopologyPolygonOffsetParameters(factor, units)
     offset = vtkMapper.GetResolveCoincidentTopology() == VTK_RESOLVE_POLYGON_OFFSET
@@ -74,7 +113,8 @@ def mesh_settings(actor):
         'flat': prop.interpolation.name == 'FLAT',
         'culling': prop.culling,  # 'front' for outlines: only their far side is seen
         'polygon_offset': [factor.get(), units.get()] if offset else None,
-        'shader': ''.join(code) or None,
+        'shader': code['//VTK::Light::Impl'] or None,
+        'depth_shader': code['//VTK::Depth::Impl'] or None,  # of the outline of the context brain, behind everything
     }
 
 
@@ -94,15 +134,15 @@ def go_first():
     except OSError: pass  # not on linux
 
 
-def main(kind):
-    go_first()
+def run(script):
+    """Runs one of the two scripts and writes what came of it next to it (plot.json, scene.json)."""
     result = {'error': None, 'warnings': []}
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter('always')
         try:
             names = {'__name__': '__main__'}
-            exec(compile(Path('plot.py').read_text(encoding='utf-8'), 'plot.py', 'exec'), names)
-            if kind == 'scene': export_scene(names['plotter'])
+            exec(compile(script.read_text(encoding='utf-8'), script.name, 'exec'), names)
+            if script.stem == 'scene': result['size'] = export_scene(names['plotter'])
         except Exception as e:
             traceback.print_exc()
             # yabplot explains wrong input with these, anything else is unexpected
@@ -113,8 +153,12 @@ def main(kind):
         str(w.message).removeprefix('[WARNING] ') for w in caught
         if 'yabplot' in Path(w.filename).parts and issubclass(w.category, UserWarning)
         and ' names are not regions of ' not in str(w.message)))
-    Path('result.json').write_text(json.dumps(result), encoding='utf-8')
+    # under its name only once it is whole, as the server looks for it
+    Path('result.tmp').write_text(json.dumps(result), encoding='utf-8')
+    Path('result.tmp').rename(script.with_suffix('.json'))
+    return result['error'] is None
 
 
 if __name__ == '__main__':
-    main(sys.argv[1])
+    go_first()
+    if run(Path('plot.py')) and Path('scene.py').exists(): run(Path('scene.py'))

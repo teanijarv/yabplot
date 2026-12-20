@@ -16,8 +16,9 @@ from yabplot.data import GOODBOY, get_surface_paths
 INDEX = Path(__file__).parent / 'atlases.json'
 CATEGORIES = ('cortical', 'subcortical', 'tracts')
 # the online version leaves out atlases whose figure takes over 2 minutes in the image (2 cores, no graphics card).
-# minutes on 2026-12-18: bundleseg_large 2.6, xtract_large 3.3, hcp1065_small 3.7, hcp1065_tiny 1.7 (2.05 on
-# SciLifeLab Serve), but xtract_medium 1.8 (1.9 on Serve)
+# minutes with 8 views on 2026-12-18: bundleseg_large 2.6, xtract_large 3.3, hcp1065_small 3.7, hcp1065_tiny 1.7 (2.05 on
+# SciLifeLab Serve), but xtract_medium 1.8 (1.9 on Serve). on 2026-12-20 xtract_medium took 0.9 with the 4 views the
+# app starts with, and 2.7 with 8, as yabplot now peels every view
 HEAVY = {'xtract_large', 'bundleseg_large', 'hcp1065_tiny', 'hcp1065_small', 'hcp1065_medium'}
 hidden = set()  # atlases the app does not offer
 

@@ -1,10 +1,13 @@
+import gzip
 import inspect
 import io
 import re
 import time
+from functools import partial
 from pathlib import Path
 
 import matplotlib.image as mpimg
+import nibabel as nib
 import numpy as np
 import pandas as pd
 import pytest
@@ -22,17 +25,25 @@ from jobs import find_problem
 from samples import SAMPLES
 
 
-@pytest.mark.parametrize("name, plot, atlas", [
-    ('cortical', 'cortical', 'schaefer100'), ('subcortical', 'subcortical', 'aseg'), ('tracts', 'tracts', 'xtract_tiny'),
-    ('connectome', 'connectome', 'schaefer100'), ('voxelwise', 'voxelwise', None), ('labels', 'vertexwise', None),
-    ('vertexwise', 'vertexwise', None), ('wrong names', 'cortical', 'aparc')])
-def test_suggestions(tmp_path, name, plot, atlas):
-    """Verify the first suggestion for every example, and that names that do not fit are reported."""
-    info = detect.read_files(tmp_path, SAMPLES[name][0](tmp_path))
-    first = detect.suggest(tmp_path, info)[0]
-    assert (first['plot'], first['atlas']) == (plot, atlas)
-    unknown = {u['name']: u['hint'] for u in detect.match(tmp_path, info, plot, atlas)['unknown']}
-    assert unknown == ({'L_hippocampus': None, 'total_volume': None} if name == 'wrong names' else {})
+@pytest.mark.parametrize("name", [n for n, s in SAMPLES.items() if s['make']])
+def test_examples(tmp_path, name):
+    """Verify that the plot of every example is one the app suggests for its file, the first one for a table or
+    matrix, that all names fit its atlas, and that its options make a figure."""
+    s = SAMPLES[name]
+    info = detect.read_files(tmp_path, s['make'](tmp_path))
+    suggested = [(f['plot'], f['atlas']) for f in detect.suggest(tmp_path, info)]
+    assert (s['plot'], s.get('atlas')) in (suggested if info['kind'] == 'nifti' else suggested[:1])
+    fit = detect.match(tmp_path, info, s['plot'], s.get('atlas'), rename=True)
+    assert not fit['error'] and not fit['unknown'] and fit['renamed'] == (name == 'FreeSurfer names')
+    options.arguments(s['plot'], s['options'], has_data=True)
+
+
+def test_names_that_do_not_fit(tmp_path):
+    """Verify that names that are not in the atlas are reported, without a hint when none is close."""
+    (tmp_path / 'm.csv').write_text('region,t\nL_cuneus,1\nL_insula,2\nL_hippocampus,3\ntotal_volume,4\n')
+    info = detect.read_files(tmp_path, ['m.csv'])
+    assert detect.match(tmp_path, info, 'cortical', 'aparc')['unknown'] == [
+        {'name': 'L_hippocampus', 'hint': None}, {'name': 'total_volume', 'hint': None}]
 
 
 def test_renames():
@@ -45,12 +56,13 @@ def test_renames():
 
 @pytest.mark.parametrize("plot", options.PLOTS)
 def test_controls_are_yabplot_parameters(plot):
-    """Verify that every control is a parameter of the function, and that defaults are left out of the code."""
+    """Verify that every control is a parameter of the function, and that only what starts differently than in
+    yabplot is in the code."""
     params = inspect.signature(options.PLOTS[plot]).parameters
-    controls = options.describe()['plots'][plot]['controls']
-    assert {c['param'] for c in controls} <= set(params)
-    defaults = {c['param']: c['default'] for c in controls}
-    assert options.arguments(plot, defaults, has_data=True) == options.arguments(plot, defaults, has_data=False) == {}
+    assert {c['param'] for c in options.describe()['plots'][plot]['controls']} <= set(params)
+    for has_data in (True, False):
+        args = options.arguments(plot, {}, has_data)
+        assert args['layout'] == (2, 2) and set(args) <= {'layout', *options.START}
 
 
 def test_every_parameter_is_shown_or_left_out():
@@ -76,21 +88,38 @@ def test_subcortical_connectome_has_region_names(tmp_path):
     assert list(names['matrix'].index) == list(names['matrix'].columns) == yab.get_atlas_regions('aal3', 'subcortical')
 
 
+@pytest.mark.parametrize("name, data", [('cortical thickness', 'data'), ('language network', 'lh'), ('opioid receptors', 'values')])
+def test_only_values_between_limits(tmp_path, monkeypatch, name, data):
+    """Verify that the code leaves out the values outside of the limits, in a table, on the surface and in a volume."""
+    monkeypatch.chdir(tmp_path)
+    s, names = SAMPLES[name], {}
+    info = detect.read_files(tmp_path, s['make'](tmp_path))
+    fit = detect.match(tmp_path, info, s['plot'], s.get('atlas'))
+    limits = {'cortical': [None, -0.3], 'vertexwise': [5, None], 'voxelwise': [40, 60]}[s['plot']]
+    exec(options.python_code(s['plot'], s.get('atlas'), info, fit, {}, {'keep': limits}, column=1).split(f"yab.plot_{s['plot']}")[0], names)
+    kept = nib.load('cut.nii').get_fdata() if data == 'values' else np.array(list(names['data'].values()) if data == 'data' else names['lh'])
+    kept = kept[np.isfinite(kept) & (kept != 0)]
+    lo, hi = limits
+    assert len(kept) > 5 and (lo is None or kept.min() >= lo) and (hi is None or kept.max() <= hi)
+
+
 def test_render_is_the_same_as_in_python(tmp_path):
-    """Verify the way from an upload to the figure, with an Excel file and names that are renamed, and that the
-    data is deleted: its copy when the render ends, the upload when the page asks."""
+    """Verify the way from an upload to the figure and its 3D scene, with an Excel file and names that are renamed,
+    and that the data is deleted: its copy when the render ends, the upload when the page asks."""
     path = tmp_path / 'values.xlsx'
     pd.DataFrame({'region': ['Left Thalamus', 'Right-Putamen'], 'value': [1, 2]}).to_excel(path, index=False)
     with TestClient(web.app) as client:
         upload = client.post('/api/upload', files={'files': path.open('rb')}).json()['upload']
         job = client.post('/api/render', json={'upload': upload, 'plot': 'subcortical', 'atlas': 'aseg', 'rename': True,
-                                               'options': {'views': ['superior'], 'cmap': 'viridis'}}).json()
-        while job['state'] in ('queued', 'running'):
+                                               'options': {'views': ['superior'], 'nan_color': '#cccccc'}}).json()
+        while job['state'] in ('queued', 'running') or job['scene'] in ('waiting', 'making'):
             time.sleep(0.2)
             job = client.get(f"/api/jobs/{job['id']}").json()
-        assert job['state'] == 'done', job['error']
+        assert job['state'] == job['scene'] == 'done', job['error'] or job['scene_error']
+        scene = client.get(f"/api/jobs/{job['id']}/scene").content  # the client unpacks it, as a browser does
+        assert scene[:4] == b'glTF' and len(scene) == job['scene_size']
         (tmp_path / 'app.png').write_bytes(client.get(f"/api/jobs/{job['id']}/output").content)
-        assert [p.name for p in web.app.state.queue.jobs[job['id']].folder.iterdir()] == ['figure.png']
+        assert {p.name for p in web.app.state.queue.jobs[job['id']].folder.iterdir()} == {'figure.png', 'scene.glb.gz'}
         client.delete(f'/api/upload/{upload}')
         assert client.post('/api/match', json={'upload': upload, 'plot': 'subcortical'}).status_code == 404
     yab.plot_subcortical({'Left-Thalamus': 1, 'Right-Putamen': 2}, atlas='aseg', views=['superior'], cmap='viridis',
@@ -103,7 +132,8 @@ def test_render_is_the_same_as_in_python(tmp_path):
 SCENE_PAGE = """<script type="importmap">{"imports": {"three": "/static/vendor/three/three.module.min.js"}}</script>
 <style>body {margin: 0} canvas {width: 600px; height: 600px}</style><div id="box"></div>
 <script type="module">import {showScene} from '/static/viewer.js'
-showScene(document.getElementById('box'), '/scene.gltf', {start: null}).then(() => window.done = true)</script>"""
+const data = await (await fetch('/scene.glb')).arrayBuffer()
+showScene(document.getElementById('box'), data, {start: null}).then(() => window.done = true)</script>"""
 
 
 def test_3d_view_looks_like_the_figure(tmp_path, monkeypatch):
@@ -115,16 +145,23 @@ def test_3d_view_looks_like_the_figure(tmp_path, monkeypatch):
     def serve(route):
         path = route.request.url.removeprefix('http://scene')
         if path == '/': return route.fulfill(body=SCENE_PAGE, content_type='text/html')
-        route.fulfill(path=static / path.removeprefix('/static/') if path.startswith('/static/') else tmp_path / 'scene.gltf')
+        if path == '/scene.glb': return route.fulfill(body=gzip.decompress((tmp_path / 'scene.glb.gz').read_bytes()))
+        route.fulfill(path=static / path.removeprefix('/static/'))
 
     with sync_api.sync_playwright() as pw:
         try: browser = pw.chromium.launch()
         except sync_api.Error: pytest.skip('Chromium is not installed')
         page = browser.new_page(viewport={'width': 600, 'height': 600})
         page.route('http://scene/**', serve)
-        for style, bmesh_style in [('toon', 'default'), ('soft', 'glass'), ('sculpted', 'default')]:
-            plotter = yab.plot_subcortical({'Left-Thalamus': 1, 'Left-Putamen': 2, 'Left-Hippocampus': 3}, atlas='aseg',
-                                           style=style, bmesh_style=bmesh_style, views=['left_lateral'], display_type='object')
+        # a voxelwise plot draws its layers in an order of its own. two blobs, 30 mm above the middle and 40 mm apart
+        x, y, z = np.indices((46, 55, 46)) * 4 - np.array([90, 126, 72]).reshape(3, 1, 1, 1)
+        blobs = sum(np.exp(-(x ** 2 + (y - side) ** 2 + (z - 30) ** 2) / 300) for side in (-30, 10))
+        nib.save(nib.Nifti1Image(blobs, nib.affines.from_matvec(np.eye(3) * 4, [-90, -126, -72])), 'blobs.nii')
+        aseg = partial(yab.plot_subcortical, {'Left-Thalamus': 1, 'Left-Putamen': 2, 'Left-Hippocampus': 3}, 'aseg')
+        for plot, style, bmesh_style in [(aseg, 'toon', 'default'), (aseg, 'soft', 'glass'), (aseg, 'soft', 'default'),
+                                         (aseg, 'sculpted', 'default'), (aseg, 'flat', 'default'),
+                                         (partial(yab.plot_voxelwise, 'blobs.nii', 0.2), 'toon', 'default')]:
+            plotter = plot(style=style, bmesh_style=bmesh_style, views=['left_lateral'], display_type='object')
             plotter.window_size = [600, 720]
             figure = plotter.screenshot(return_img=True)[:600]  # above the color bar
             render.export_scene(plotter)
@@ -146,14 +183,14 @@ def test_gpu_reset_is_a_failed_render(tmp_path):
     """Verify that a figure is not trusted after a GPU reset, as tracts can be missing from it, nor after the system
     stopped the render for lack of memory."""
     (tmp_path / 'figure.png').touch()
-    (tmp_path / 'result.json').write_text('{"error": null, "warnings": []}')
+    (tmp_path / 'plot.json').write_text('{"error": null, "warnings": []}')
     log = tmp_path / 'log.txt'
     log.write_text('some other message')
-    assert find_problem('figure', tmp_path, 0) is None
+    assert find_problem(tmp_path, 0) is None
     log.write_text('GLDRendererMetal command buffer completion error: victim of GPU error/recovery')
-    assert 'graphics card' in find_problem('figure', tmp_path, 0)
+    assert 'graphics card' in find_problem(tmp_path, 0)
     log.write_text('some other message')
-    assert 'memory' in find_problem('figure', tmp_path, -9)
+    assert 'memory' in find_problem(tmp_path, -9)
 
 
 def test_online_leaves_out_heavy_atlases():
@@ -170,8 +207,8 @@ def test_online_leaves_out_heavy_atlases():
         atlases.hidden.clear()
 
 
-def test_every_atlas_is_on_the_licence_page():
-    """Verify that a new atlas of yabplot gets its licence and what to cite on the page about licences."""
-    page = (Path(web.__file__).parent / 'static' / 'licences.html').read_text()
+def test_every_atlas_is_on_the_sources_page():
+    """Verify that a new atlas of yabplot gets its licence and what to cite on the page about sources."""
+    page = (Path(web.__file__).parent / 'static' / 'sources.html').read_text()
     missing = {a for _, a, _ in atlases.all_atlases() if re.sub(r'_(tiny|small|medium|large)$', '', a) not in page}
-    assert not missing, f'add {missing} to static/licences.html'
+    assert not missing, f'add {missing} to static/sources.html'

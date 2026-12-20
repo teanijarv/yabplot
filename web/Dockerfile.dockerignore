@@ -6,6 +6,7 @@
 !MANIFEST.in
 !yabplot
 !docs/assets/yabplot_logo.png
+!docs/assets/favicon.svg
 !web
 **/__pycache__
 **/*.egg-info

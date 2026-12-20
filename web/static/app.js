@@ -1,5 +1,7 @@
 // Uploads files, shows the options and displays what the server draws. All plotting happens in python.
 
+import {brain, inFigure, inScene} from './brains.js'
+
 const $ = id => document.getElementById(id)
 let opts                 // what the server offers: plots, controls, atlases, colormaps
 let file = null          // description of the uploaded file
@@ -8,27 +10,34 @@ let fit = null           // how the file fits the chosen plot and atlas
 let values = {}          // changed options, per plot
 let source = {}          // changed settings of the steps before the plot
 let start = {}           // what "back to defaults" goes back to
-let drawn = null         // the figure on the page: {settings, key}
-let sceneKey = null      // settings the 3D view was made for
-let job = null
+let drawn = null         // the settings of the figure on the page
+let scene = null         // how far its 3D view is, until it is there: {done, text}
+let frame = null         // what decides where its brains are, see framing()
+let drawing = false      // a figure is being drawn
+let job = null           // the last render on the server
 let drawNext = false     // draw as soon as the file fits, for the examples
-let shown = 0            // counts the files shown, so that a figure of an earlier one is not put on the page
+let turn = 0             // counts the files and figures, so that an earlier one is not put on the page
 // how much faster or slower this server draws than opts.seconds says, learned from its figures
 let speed = Number(localStorage.getItem('speed')) || 1
 
 // the columns of step 3. a control that is not named here is under 'look'
 const GROUPS = {
-  views: ['views'],
-  colors: ['cmap', 'vminmax', 'lut', 'threshold', 'cbar', 'nan_color', 'nan_alpha', 'orientation_coloring',
+  views: ['views', 'layout'],
+  values: ['keep', 'threshold', 'lut'],
+  colors: ['cmap', 'vminmax', 'cbar', 'nan_color', 'nan_alpha', 'orientation_coloring',
            'shared_hemisphere_colors', 'atlas_color_seed', 'edge_cmap', 'edge_vminmax', 'edge_color', 'node_color',
            'node_cmap', 'node_vminmax'],
   look: [],
   'edges and nodes': ['edge_threshold', 'directed', 'edge_alpha', 'edge_thickness', 'edge_scaling', 'edge_curve', 'node_size'],
-  'names and size': ['labels', 'label_style', 'layout', 'figsize', 'zoom'],
+  'names and size': ['labels', 'label_style', 'figsize', 'zoom'],
 }
 const groupOf = c => Object.keys(GROUPS).find(g => GROUPS[g].includes(c.param)) ?? 'look'
-const PRESETS = {'all 8': null, 'lateral and medial': ['left_lateral', 'right_lateral', 'left_medial', 'right_medial'],
+const PRESETS = {'lateral and medial': ['left_lateral', 'right_lateral', 'left_medial', 'right_medial'], 'all 8': null,
                  'left only': ['left_lateral', 'left_medial'], 'right only': ['right_lateral', 'right_medial']}
+// a connectome looks the same from the medial side
+const CONNECTOME_PRESETS = {'four sides': ['left_lateral', 'right_lateral', 'superior', 'anterior'], 'all 8': null,
+                            'from the left': ['left_lateral'], 'from above': ['superior']}
+const SCENE_AHEAD = 80  // MB, before the compression: a larger 3D view is only loaded when its tab is opened
 
 // creates an element: el('p', {class: 'quiet'}, 'text', child)
 function el(tag, attrs = {}, ...children) {
@@ -66,11 +75,12 @@ function say(text, kind = 'quiet') {
 async function load(request, text, draw = false) {
   say(text)
   try {
-    const old = file
-    file = await request
+    const old = file, got = await request
+    // an example without data has no upload
+    file = got.upload ? got : null
     if (old) quietly(`upload/${old.upload}`, 'DELETE')
     drawNext = draw
-    showFile()
+    showFile(got.start)
   } catch (e) { say(e.message, 'bad') }
   for (const id of ['file', 'add']) $(id).value = ''
 }
@@ -82,7 +92,8 @@ function upload(files, addTo) {
   load(api('upload' + (addTo ? `?add_to=${addTo}` : ''), {method: 'POST', body: form}), 'reading the file ...')
 }
 
-function showFile() {
+// first: what an example starts from
+function showFile(first) {
   clearResult()
   for (const id of ['upload-message', 'file-message']) $(id).textContent = ''
   $('start').hidden = true
@@ -106,9 +117,10 @@ function showFile() {
   $('problem').hidden = !file?.problem
   $('problem').textContent = file?.problem ?? ''
   // step 2 is open when there is no suggestion to take
-  openStep2(!file?.suggestions.length)
-  choose(file?.suggestions[0] ?? file?.closest ?? {plot: plots[0]})
+  openStep2(!first && !file?.suggestions.length)
+  choose(first ?? file?.suggestions[0] ?? file?.closest ?? {plot: plots[0]})
   scrollTo(0, 0)
+  $('options').scrollTop = 0
 }
 
 // ---------- step 2: what to draw ----------
@@ -191,12 +203,12 @@ function showAtlasNames() {
 function showSummary() {
   const m = fit
   const how = !file || !m ? ''
-    : m.error ? 'does not fit, see below'
+    : m.error ? (m.renames.length ? 'rename the names first' : 'does not fit')
     : m.how === 'order' ? 'the rows in the order of the atlas'
     : m.known == null ? ''
     : m.known === m.names ? `all ${m.names} names match` : `${m.known} of ${m.names} names match`
   $('plot-summary').replaceChildren(chosen.plot + (chosen.atlas ? `, on ${chosen.atlas}` : ''),
-    how ? el('span', {class: m.error ? 'bad' : 'quiet'}, ` · ${how}`) : '')
+    how ? el('span', {class: !m.error ? 'quiet' : m.renames.length ? 'warn' : 'bad'}, ` · ${how}`) : '')
 }
 
 // how the names or rows of the file fit the atlas
@@ -204,14 +216,21 @@ let matchRequest = 0
 async function showMatch() {
   const request = ++matchRequest
   const box = $('match')
-  if (!file) { box.replaceChildren(); $('render').disabled = !!job; return }
+  if (!file) {
+    box.replaceChildren()
+    $('render').disabled = drawing
+    if (drawNext) render()
+    drawNext = false
+    return
+  }
   let m
   try { m = await post('match', settings()) } catch (e) { m = {error: e.message, notes: [], unknown: [], missing: [], renames: []} }
   if (request !== matchRequest) return  // a newer one is on its way
   fit = m
   showSummary()
   box.replaceChildren()
-  if (m.error) box.append(el('p', {class: 'bad'}, m.error))
+  // the box to rename them says it already
+  if (m.error && !m.renames.length) box.append(el('p', {class: 'bad'}, m.error))
   for (const note of m.notes) box.append(el('p', {class: 'warn'}, note))
   const unit = chosen.plot === 'tracts' ? 'tract' : 'region'
   const count = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`
@@ -232,26 +251,34 @@ async function showMatch() {
   // what needs a look opens step 2
   if (m.error || m.notes.length || m.unknown.length || (m.renames.length && !m.renamed)) openStep2(true)
   $('render').dataset.blocked = m.error ? 'yes' : ''
-  $('render').disabled = !!m.error || !!job
-  if (drawNext && !m.error && !job) render()
+  $('render').disabled = !!m.error || drawing
+  // an example whose names have to be renamed is drawn once they are
+  if (!drawNext || m.error) return
   drawNext = false
+  render()
 }
 
 // ---------- step 3: how it looks ----------
 
-const sourceKind = () => !file ? null
+const sourceKind = () => !file || chosen.plot === 'connectome' ? null
   : chosen.plot === 'vertexwise' && (file.kind === 'nifti' || file.builtin_mesh) ? 'surface'
-  : chosen.plot === 'tracts' && file.kind === 'nifti' ? 'tracts' : null
+  : chosen.plot === 'tracts' && file.kind === 'nifti' ? 'tracts' : 'values'
 
 function visibleControls() {
   const when = file ? 'data' : 'nodata'
   let before = opts.sources[sourceKind()] ?? []
   // values that are on the surface already are not sampled
-  if (file?.kind === 'gifti') before = before.filter(c => c.param === 'surface')
+  if (file?.kind === 'gifti') before = before.filter(c => ['surface', 'keep'].includes(c.param))
   const now = values[chosen.plot] ?? {}
   const own = opts.plots[chosen.plot].controls.filter(c => (!c.when || c.when === when) && (!c.needs || now[c.needs])
     && !(now.lut === 'auto' && ['cmap', 'vminmax'].includes(c.param)))
   return [...before.map(c => ({...c, store: source})), ...own.map(c => ({...c, store: values[chosen.plot]}))]
+}
+
+// a volume is drawn from the lowest of the values that are left, so that the threshold does not cut off more
+function thresholdFrom([lo, hi]) {
+  const usual = start.options?.threshold ?? opts.plots.voxelwise.controls.find(c => c.param === 'threshold').default
+  $('threshold').value = values.voxelwise.threshold = lo > 0 ? lo : hi < 0 ? -hi : usual
 }
 
 function showControls() {
@@ -259,6 +286,7 @@ function showControls() {
   const field = c => {
     const set = v => {
       c.store[c.param] = v
+      if (c.param === 'keep' && chosen.plot === 'voxelwise') thresholdFrom(v)
       if (c.param === 'lut' || opts.plots[chosen.plot].controls.some(o => o.needs === c.param)) showControls()
       changed()
     }
@@ -302,7 +330,7 @@ const widgets = {
   bool: (c, value, set) => checkbox(c.label, value, set),
   number: (c, value, set) => numberInput(value, set, {min: c.min, max: c.max, step: c.step}),
   line_width: (c, value, set) => numberInput(value, set, {min: c.min, max: c.max, step: c.step}),
-  threshold: (c, value, set) => el('input', {type: 'text', value, oninput: e => set(e.target.value)}),
+  threshold: (c, value, set) => el('input', {type: 'text', id: c.param, value, oninput: e => set(e.target.value)}),
   color: (c, value, set) => {
     const picker = el('input', {type: 'color', value: value ?? '#000000', 'aria-label': c.label, onchange: e => { if (box) box.checked = true; set(e.target.value) }})
     if (!c.optional) return picker
@@ -323,13 +351,14 @@ const widgets = {
   },
   views: (c, value, set) => {
     let now = new Set(value)
-    const presets = Object.values(PRESETS).map(v => v ?? opts.views)
+    const sets = chosen.plot === 'connectome' ? CONNECTOME_PRESETS : PRESETS
+    const presets = Object.values(sets).map(v => v ?? opts.views)
     const mark = () => {
       boxes.forEach((b, i) => { b.checked = now.has(opts.views[i]) })
       pressed(buttons, presets.findIndex(p => p.length === now.size && p.every(v => now.has(v))))
     }
     const update = () => { mark(); set(opts.views.filter(v => now.has(v))) }
-    const buttons = Object.keys(PRESETS).map((name, i) => el('button', {type: 'button', onclick: () => { now = new Set(presets[i]); update() }}, name))
+    const buttons = Object.keys(sets).map((name, i) => el('button', {type: 'button', onclick: () => { now = new Set(presets[i]); update() }}, name))
     const boxes = opts.views.map(v => el('input', {type: 'checkbox', onchange: e => { e.target.checked ? now.add(v) : now.delete(v); update() }}))
     mark()
     return el('div', {class: 'views', role: 'group', 'aria-label': c.label},
@@ -384,12 +413,17 @@ const widgets = {
 // rough seconds of the next figure, before this server's speed
 function estimate() {
   const t = opts.seconds, now = values[chosen.plot] ?? {}
-  const views = (now.views ?? opts.views).length
+  const views = (now.views ?? opts.plots[chosen.plot].controls.find(c => c.param === 'views').default).length
   const each = chosen.plot === 'tracts' ? t.tracts[chosen.atlas?.split('_').pop()] ?? t.tracts.medium : t.view[chosen.plot]
   return t.start[chosen.plot] + views * (each + (now.labels ? t.labels : 0))
 }
 const roughly = s => s < 50 ? `about ${Math.max(5, Math.round(s / 5) * 5)} s` : `about ${Math.round(s / 60) || 1} minute${s >= 90 ? 's' : ''}`
-function showEstimate() { if (!job) $('progress').textContent = roughly(estimate() * speed) }
+// next to the plot button: how long it takes, and if the figure is not of these options
+function showEstimate() {
+  if (drawing) return
+  $('progress').textContent = `takes ${roughly(estimate() * speed)}`
+  $('stale').hidden = !drawn || drawn === JSON.stringify(settings())
+}
 
 // ---------- rendering ----------
 
@@ -400,7 +434,6 @@ let matchTimer
 let matchKey
 function changed() {
   const s = settings()
-  $('stale').hidden = !drawn || drawn.key === JSON.stringify(s)
   showEstimate()
   // only these decide how the file fits
   const key = JSON.stringify([s.upload, s.plot, s.atlas, s.category, s.column, s.rename])
@@ -414,91 +447,203 @@ function changed() {
 
 function setError(message, again) {
   $('error').hidden = !message
-  $('error').replaceChildren(message ?? '', ...(again ? [' ', el('button', {type: 'button', class: 'link', onclick: again}, 'render again')] : []))
+  $('error').replaceChildren(message ?? '', ...(again ? [' ', el('button', {type: 'button', class: 'link', onclick: again}, 'plot again')] : []))
 }
 
-// renders on the server and reports the progress until it is done. a new file stops it (see clearResult)
-async function run(request, kind) {
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
+
+// the picture shown in the place of the figure or the 3D view until it is there: a brain for each view, which fill up
+const loading = {
+  show({width, height, brains}) {
+    $('brains').replaceChildren(...brains.map(b => brain(b, width, height)))
+    $('brains').style.setProperty('--shape', width / height)
+    this.set(0, 'starting')
+    $('loading').hidden = false
+  },
+  // done: 0 to 1. the brains fill one after the other
+  set(done, text) {
+    const brains = [...$('brains').children]
+    brains.forEach((b, i) => b.style.setProperty('--done', Math.min(1, Math.max(0, done * brains.length - i))))
+    $('loading-text').textContent = text
+  },
+  hide() { $('loading').hidden = true },
+}
+
+// what decides where yabplot draws the brains
+function framing(options) {
+  const offered = opts.atlases[chosen.category]?.find(a => a.name === chosen.atlas)
+  // labels beside the brain get room for the longest one, or for the coordinates of a peak
+  const letters = options.labels && options.label_style === 'callouts' ? offered?.longest ?? 15 : 0
+  const mapped = chosen.plot === 'connectome' ? [!options.edge_color, options.node_color === 'strength'] : [options.lut !== 'auto']
+  return {...options, plot: chosen.plot, category: chosen.category, atlas: chosen.atlas, bmesh: options.bmesh ?? options.bmesh_type ?? source.surface,
+          viewWidth: 3.5 + (letters && 0.2 + letters * 0.0764), bars: file && options.cbar ? mapped.filter(Boolean).length : 0}
+}
+
+// how much of a figure is drawn, from the time it should take: yabplot draws all views in one go, so it cannot tell.
+// slower at the end, so that a figure that takes longer does not stand at 100%
+function drawnSoFar(seconds, expected) {
+  const x = seconds / expected
+  return x < 0.8 ? x : 1 - 0.2 * Math.exp((0.8 - x) / 0.2)
+}
+
+function showProgress(status, expected) {
+  const left = Math.ceil(expected - status.seconds)
+  const [done, text] = status.state === 'queued' ? [0, `waiting, ${status.ahead > 1 ? `${status.ahead} figures` : 'one figure'} before yours`]
+    : status.downloading ? [0, `downloading ${status.downloading.replace('-', ' ')}, only the first time`]
+    : [drawnSoFar(status.seconds, expected), left > 1 ? `drawing, about ${left} s left` : 'drawing, almost done']
+  if (!$('loading').hidden) loading.set(done, text)
+  $('progress').textContent = text
+}
+
+// draws the figure, and then gets its 3D view, which the server makes after it. a new file or figure stops both
+async function render() {
+  if (drawing) return
+  const request = settings(), key = JSON.stringify(request), expected = estimate(), mine = ++turn
+  const now = {...Object.fromEntries(opts.plots[chosen.plot].controls.map(c => [c.param, c.default])), ...request.options}
+  // the 3D view of the last figure, if it is still being made
+  if (job) quietly(`jobs/${job}`, 'DELETE')
+  if (scene) {
+    $('scene').replaceChildren(el('p', {class: 'quiet'}, 'plot again to get the 3d view, it was not ready when the next figure was started.'))
+    $('tab-scene').classList.remove('busy')
+  }
+  job = scene = null
+  drawing = true
   $('render').disabled = true
   $('cancel').hidden = false
   $('progress').textContent = 'starting'
+  $('stale').hidden = true
   setError(null)
-  const now = shown
-  let status = null, downloaded = false
+  frame = framing(now)
+  loading.show(inFigure(now.views, frame))
+  if (!$('code-panel').hidden) openTab('figure')
+  // in a low window the figure scrolls away under the top bar
+  if ($('result').getBoundingClientRect().top < 50) $('result').scrollIntoView({behavior: 'smooth'})
+  let status, code, downloaded = false
   try {
-    const first = await post('render', {...request, scene: kind === 'scene'})
-    if (now !== shown) { api(`jobs/${first.id}`, {method: 'DELETE'}); return {state: 'cancelled'} }
-    status = job = first
+    status = await post('render', request)
+    if (mine !== turn) return quietly(`jobs/${status.id}`, 'DELETE')
+    job = status.id
+    code = status.code
     while (['queued', 'running'].includes(status.state)) {
       downloaded ||= !!status.downloading
-      $('progress').textContent = status.state === 'queued' ? `waiting, ${status.ahead > 1 ? `${status.ahead} figures` : 'one figure'} before yours`
-        : `${status.downloading ? `downloading ${status.downloading.replace('-', ' ')}` : 'rendering'}, ${Math.round(status.seconds)} s`
-      await new Promise(resolve => setTimeout(resolve, 400))
-      const next = await api(`jobs/${status.id}`)
-      if (job !== status) return {state: 'cancelled'}
-      status = job = next
+      showProgress(status, expected * speed)
+      await wait(250)
+      status = await api(`jobs/${job}`)
+      if (mine !== turn) return
     }
-    return {...status, code: first.code, downloaded}
+    if (status.state === 'failed') return setError(status.error, render)
+    if (status.state === 'cancelled') return
+    // a download of the atlas says nothing about the speed
+    if (!downloaded) {
+      const ratio = status.seconds / expected
+      speed = Math.min(10, Math.max(0.05, localStorage.getItem('speed') ? (speed + ratio) / 2 : ratio))
+      localStorage.setItem('speed', speed)
+    }
+    // kept in the page, as the server deletes it after a while
+    const response = await fetch(`api/jobs/${job}/output`)
+    if (!response.ok) throw new Error('the figure could not be loaded. plot again.')
+    const picture = el('img', {src: URL.createObjectURL(await response.blob()), alt: `${request.plot} plot${request.atlas ? ` of ${request.atlas}` : ''}`})
+    // ready to be shown, so that it takes the place of the loading picture at once
+    await picture.decode()
+    if (mine !== turn) return
+    showFigure(picture, request, code, status)
+    drawn = key
+  } catch (e) {
+    if (mine === turn) setError(e.message)
   } finally {
-    // the page is left as it is if a render of a new file has started since
-    if (!job || job === status) {
-      job = null
+    // the page is left as it is if a new file or figure has taken over
+    if (mine === turn) {
+      drawing = false
+      loading.hide()
       $('cancel').hidden = true
       $('render').disabled = $('render').dataset.blocked === 'yes'
       showEstimate()
     }
   }
+  if (mine === turn && drawn === key) getScene(status, mine)
 }
 
-async function render() {
-  if (job) return
-  const request = settings(), key = JSON.stringify(request), now = shown, expected = estimate()
+function showFigure(picture, request, code, status) {
+  URL.revokeObjectURL($('download').href)
+  $('figure').className = 'drawn'
+  $('figure').replaceChildren(picture)
+  $('download').href = picture.src
+  $('download').download = (file ? file.files[0].replace(/\.(csv|tsv|txt|xlsx|npy|nii|gii)(\.gz)?$/i, '') : request.atlas) + `_${request.plot}.png`
+  $('warnings').replaceChildren(...status.warnings.map(w => el('li', {}, w)))
+  $('code').textContent = code
+  $('tabs').hidden = false
+  $('tab-scene').hidden = !status.scene
+  if (!status.scene && !$('scene').hidden) openTab('figure')
+}
+
+// gets the 3D view of the figure on the page ready behind its tab, so that the tab opens at once
+async function getScene(status, mine) {
+  if (!status.scene) return
+  const say = (done, text) => { scene = {done, text}; if (!$('scene').hidden) showSceneState() }
+  $('scene').replaceChildren()
+  $('tab-scene').classList.add('busy')
+  say(0, 'making the 3d view')
   try {
-    const result = await run(request, 'figure')
-    if (now !== shown) return
-    if (result.state === 'cancelled') { $('progress').textContent = 'cancelled'; return }
-    if (result.state === 'failed') return setError(result.error, render)
-    // a download of the atlas says nothing about the speed
-    if (!result.downloaded) {
-      const ratio = result.seconds / expected
-      speed = Math.min(10, Math.max(0.05, localStorage.getItem('speed') ? (speed + ratio) / 2 : ratio))
-      localStorage.setItem('speed', speed)
-      showEstimate()
+    while (['waiting', 'making'].includes(status.scene)) {
+      await wait(400)
+      status = await api(`jobs/${status.id}`)
+      if (mine !== turn) return
     }
-    // kept in the page, as the server deletes it after a while
-    const response = await fetch(`api/jobs/${result.id}/output`)
-    if (!response.ok) throw new Error('the figure could not be loaded. render it again.')
-    const figure = await response.blob()
-    if (now !== shown) return
-    URL.revokeObjectURL($('download').href)
-    const url = URL.createObjectURL(figure)
-    $('figure').className = 'drawn'
-    $('figure').replaceChildren(el('img', {src: url, alt: `${request.plot} plot${request.atlas ? ` of ${request.atlas}` : ''}`}))
-    $('download').href = url
-    $('download').download = (file ? file.files[0].replace(/\.(csv|tsv|txt|npy|nii|gii)(\.gz)?$/i, '') : request.atlas) + `_${request.plot}.png`
-    $('warnings').replaceChildren(...result.warnings.map(w => el('li', {}, w)))
-    $('code').textContent = result.code
-    $('tabs').hidden = false
-    $('tab-scene').hidden = request.plot === 'voxelwise'
-    drawn = {settings: structuredClone(request), key}
-    changed()
-    openTab('figure')
-  } catch (e) { setError(e.message) }
+    if (status.scene !== 'done') throw new Error(status.scene_error ?? 'the 3d view was not made. plot again to get it.')
+    const mb = status.scene_size / 1e6
+    // a large one is only loaded when its tab is opened
+    if (mb > SCENE_AHEAD) {
+      $('tab-scene').classList.remove('busy')
+      while ($('scene').hidden) { await wait(200); if (mine !== turn) return }
+      $('tab-scene').classList.add('busy')
+    }
+    const response = await fetch(`api/jobs/${status.id}/scene`)
+    if (!response.ok) throw new Error('the 3d view is no longer on the server. plot again to get it.')
+    const data = new Uint8Array(status.scene_size)
+    let size = 0
+    for (const reader = response.body.getReader(); ;) {
+      const {done, value} = await reader.read()
+      if (mine !== turn) return reader.cancel()
+      if (done) break
+      data.set(value, size)
+      size += value.length
+      say(size / data.length, `loading the 3d view, ${Math.round(100 * size / data.length)}%`)
+    }
+    const {showScene} = await import('./viewer.js')
+    if (mine !== turn) return
+    await showScene($('scene'), data.buffer, {note: 'drag to rotate, scroll to zoom. the color bar is in the figure.'})
+    scene = null
+  } catch (e) {
+    if (mine !== turn) return
+    scene = null
+    $('scene').replaceChildren(el('p', {class: 'bad'}, e.message))
+  }
+  $('tab-scene').classList.remove('busy')
+  if (!drawing) loading.hide()
+}
+
+// on the tab of the 3D view while it is not there yet
+function showSceneState() {
+  if (!scene || drawing) return
+  if ($('loading').hidden) loading.show(inScene($('stage').clientWidth - 24, $('stage').clientHeight - 24, frame))  // without the margins
+  loading.set(scene.done, scene.text)
 }
 
 // the figure, 3D view and code of an earlier file
 function clearResult() {
-  shown++
-  if (job) api(`jobs/${job.id}`, {method: 'DELETE'})
-  job = null
+  turn++
+  if (job) quietly(`jobs/${job}`, 'DELETE')
+  job = drawn = scene = fit = null
+  drawing = false
+  loading.hide()
   $('cancel').hidden = true
-  drawn = sceneKey = fit = null
   setError(null)
   $('figure').className = ''
-  $('figure').replaceChildren(el('p', {class: 'quiet'}, 'the figure will be shown here. choose how it looks below, then press plot.'))
+  $('figure').replaceChildren(el('p', {class: 'quiet'}, 'the figure will be shown here. choose how it looks, then press plot.'))
   $('scene').replaceChildren()
   $('warnings').replaceChildren()
   $('tabs').hidden = $('stale').hidden = true
+  $('tab-scene').classList.remove('busy')
   openTab('figure')
 }
 
@@ -508,39 +653,16 @@ function openTab(name) {
     $('tab-' + t).setAttribute('aria-selected', t === name)
     $(panel).hidden = t !== name
   }
-  if (name === 'scene' && drawn && sceneKey !== drawn.key) renderScene()
-}
-
-async function renderScene() {
-  if (job) return openTab('figure')
-  const key = drawn.key
-  $('scene').replaceChildren(el('p', {}, `making the 3d view, ${roughly(opts.seconds.scene * speed)} ...`))
-  try {
-    const result = await run(drawn.settings, 'scene')
-    if (result.state !== 'done') {
-      openTab('figure')
-      return result.state === 'failed' ? setError(result.error) : null
-    }
-    const {showScene} = await import('./viewer.js')
-    await showScene($('scene'), `api/jobs/${result.id}/output`, {note: 'drag to rotate, scroll to zoom. the color bar is in the figure.'})
-    sceneKey = key
-  } catch (e) { openTab('figure'); setError(e.message) }
+  if (drawing) return
+  loading.hide()
+  if (name === 'scene') showSceneState()
 }
 
 // ---------- page ----------
 
-function showTheme() { $('theme').textContent = document.documentElement.dataset.theme === 'dark' ? 'light mode' : 'dark mode' }
-$('theme').onclick = () => {
-  const theme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'
-  document.documentElement.dataset.theme = theme
-  localStorage.setItem('theme', theme)
-  showTheme()
-}
-showTheme()
-
 $('file').onchange = e => upload(e.target.files)
 $('add').onchange = e => upload(e.target.files, file.upload)
-$('no-data').onclick = () => { file = null; showFile() }
+$('no-data').onclick = () => { file = null; drawNext = false; showFile() }
 function startOver() {
   clearResult()
   if (file) quietly(`upload/${file.upload}`, 'DELETE')
@@ -566,7 +688,7 @@ $('atlas').onchange = e => {
 }
 $('defaults').onclick = () => { values[chosen.plot] = {...start.options}; source = {...start.source}; showControls(); changed() }
 $('work').onsubmit = e => { e.preventDefault(); if (!$('render').disabled) render() }
-$('cancel').onclick = () => { if (job) api(`jobs/${job.id}`, {method: 'DELETE'}) }
+$('cancel').onclick = () => { if (job) quietly(`jobs/${job}`, 'DELETE') }
 for (const t of Object.keys(PANELS)) $('tab-' + t).onclick = () => openTab(t)
 $('copy').onclick = async () => {
   await navigator.clipboard.writeText($('code').textContent)
@@ -576,7 +698,7 @@ $('copy').onclick = async () => {
 
 // a closed tab leaves nothing behind: its render is stopped and its file deleted
 addEventListener('pagehide', () => {
-  if (job) quietly(`jobs/${job.id}`, 'DELETE')
+  if (job) quietly(`jobs/${job}`, 'DELETE')
   if (file) quietly(`upload/${file.upload}`, 'DELETE')
 })
 // back to the page from another one, but its file was deleted on the way out
@@ -599,5 +721,5 @@ try {
     + `${opts.keep / 60} minutes without use. do not upload anything that could identify a person.`
   $('samples').replaceChildren(...opts.samples.map(s => el('li', {},
     el('button', {type: 'button', onclick: () => load(api(`sample/${encodeURIComponent(s.name)}`, {method: 'POST'}), 'making the example ...', true)},
-      s.picture ? el('img', {src: `pictures/${encodeURIComponent(s.name)}.png`, alt: ''}) : null, el('b', {}, s.name), el('small', {}, s.text)))))
+      el('img', {src: `pictures/${s.name.replaceAll(' ', '-')}.png`, alt: ''}), el('b', {}, s.name), el('small', {}, s.text)))))
 } catch (e) { say(e.message, 'bad') }

@@ -22,11 +22,11 @@ COPY --chown=yabplot pyproject.toml README.md LICENSE MANIFEST.in ./
 COPY --chown=yabplot yabplot yabplot
 RUN uv sync --project web --frozen --no-dev
 
-# the atlases, so that they are not downloaded again after every restart
-COPY --chown=yabplot web/atlases.py web/atlases.json web/
-RUN python web/atlases.py download
+# the atlases and the data of the examples, so that they are not downloaded again after every restart
+COPY --chown=yabplot web/atlases.py web/atlases.json web/samples.py web/
+RUN python web/atlases.py download && python web/samples.py download
 
-COPY --chown=yabplot docs/assets/yabplot_logo.png docs/assets/
+COPY --chown=yabplot docs/assets/yabplot_logo.png docs/assets/favicon.svg docs/assets/
 COPY --chown=yabplot web web
 COPY --chown=yabplot --chmod=755 web/start-script.sh ./
 EXPOSE 8000

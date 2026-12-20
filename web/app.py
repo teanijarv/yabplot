@@ -28,11 +28,11 @@ import atlases
 import detect
 import options
 from atlases import all_atlases
-from jobs import OUTPUT, Queue
-from samples import SAMPLES
+from jobs import FIGURE, SCENE, Queue
+from samples import SAMPLES, settings
 
 HERE = Path(__file__).parent
-LOGO = HERE.parent / 'docs' / 'assets' / 'yabplot_logo.png'
+ASSETS = HERE.parent / 'docs' / 'assets'
 # a public server is shared and has no graphics card: renders take longer and others wait.
 # keep: seconds without use before files are deleted, as visitors' files should not stay long
 LIMITS = {'local': {'max_upload': 500e6, 'timeout': 20 * 60, 'max_waiting': None, 'keep': 60 * 60},
@@ -92,7 +92,6 @@ class Settings(BaseModel):
     rename: bool = False  # the user agreed to rename names that are written differently
     options: dict = {}
     source: dict = {}
-    scene: bool = False
 
 
 def upload_folder(id):
@@ -137,14 +136,13 @@ def clean_name(name):
 
 @app.get('/api/options')
 def get_options():
-    offered = {c: [{'name': a, 'regions': len(r)} for _, a, r in all_atlases([c])]
+    offered = {c: [{'name': a, 'regions': len(r), 'longest': max(map(len, r))} for _, a, r in all_atlases([c])]
                for c in ('cortical', 'subcortical', 'tracts')}
     return {**options.describe(), 'atlases': offered, 'categories': options.CATEGORIES,
             'online': app.state.online, 'max_upload': limits()['max_upload'], 'keep': limits()['keep'],
             'default_atlas': options.DEFAULT_ATLAS, 'types': detect.TYPES, 'version': yab.__version__,
             'seconds': options.SECONDS,
-            'samples': [{'name': n, 'text': text, 'picture': (HERE / 'static' / f'pictures/{n}.png').exists()}
-                        for n, (_, text) in SAMPLES.items()]}
+            'samples': [{'name': n, 'text': s['text']} for n, s in SAMPLES.items()]}
 
 
 @app.post('/api/upload')
@@ -177,8 +175,12 @@ async def upload(files: list[UploadFile], request: Request, add_to: str | None =
 @app.post('/api/sample/{name}')
 def sample(name: str):
     if name not in SAMPLES: raise HTTPException(404, 'there is no such example.')
-    folder = new_folder()
-    return describe_upload(folder, SAMPLES[name][0](folder))
+    example, folder = SAMPLES[name], new_folder()
+    try: upload = describe_upload(folder, example['make'](folder)) if example['make'] else {'upload': None}
+    # ValueError: the file is not the one it was
+    except (OSError, ValueError): raise HTTPException(503, 'the data of this example could not be downloaded. try again later.') from None
+    # what the page starts from, in place of the first suggestion
+    return {**upload, 'start': settings(example)}
 
 
 def atlas_regions(plot, atlas, category):
@@ -245,21 +247,22 @@ async def render(s: Settings):
     folder, info = check_settings(s)
     fit = await asyncio.to_thread(detect.match, folder, info, s.plot, s.atlas, s.column, s.rename, s.category) if info else None
     if fit and fit['error']: raise HTTPException(422, fit['error'])
-    if s.scene and s.plot == 'voxelwise': raise HTTPException(422, 'there is no 3D view for voxelwise plots.')
     if app.state.queue.busy(): raise HTTPException(503, 'many figures are waiting already. try again in a minute.')
-    try: code = options.python_code(s.plot, s.atlas, info, fit, s.options, s.source, s.column, s.scene, s.category)
+    try:
+        code, scene = (options.python_code(s.plot, s.atlas, info, fit, s.options, s.source, s.column, view3d, s.category)
+                       for view3d in (False, True))
     except (ValueError, TypeError, KeyError) as e: raise HTTPException(422, str(e)) from None
     # what yabplot may have to download first
     bmesh = s.source.get('surface') or s.options.get('bmesh') or s.options.get('bmesh_type') or 'midthickness'
     resources = [f'bmesh-{bmesh}'] if bmesh in options.BMESHES else []
     if s.plot in options.CATEGORIES: resources.insert(0, f'{s.category}-{s.atlas}')
-    job = app.state.queue.add('scene' if s.scene else 'figure', code, [folder / n for n in info['files']] if info else [], resources)
+    job = app.state.queue.add(code, scene, [folder / n for n in info['files']] if info else [], resources)
     return {**app.state.queue.status(job), 'code': code}
 
 
 def get_job(id):
     job = app.state.queue.jobs.get(id)
-    if job is None: raise HTTPException(404, 'this figure is no longer here. render it again.')
+    if job is None: raise HTTPException(404, 'this figure is no longer here. plot again.')
     return job
 
 
@@ -279,13 +282,24 @@ async def cancel_job(id: str):
 def job_output(id: str):
     job = get_job(id)
     if job.state != 'done': raise HTTPException(409, 'the figure is not ready.')
-    media = {'figure': 'image/png', 'scene': 'model/gltf+json'}[job.kind]
-    return FileResponse(job.folder / OUTPUT[job.kind], media_type=media)
+    return FileResponse(job.folder / FIGURE, media_type='image/png')
+
+
+@app.get('/api/jobs/{id}/scene')
+def job_scene(id: str):
+    job = get_job(id)
+    if job.scene != 'done': raise HTTPException(409, 'the 3D view is not ready.')
+    return FileResponse(job.folder / SCENE, media_type='model/gltf-binary', headers={'Content-Encoding': 'gzip'})
 
 
 @app.get('/logo.png')
 def logo():
-    return FileResponse(LOGO)
+    return FileResponse(ASSETS / 'yabplot_logo.png')
+
+
+@app.get('/favicon.svg')
+def favicon():
+    return FileResponse(ASSETS / 'favicon.svg')
 
 
 app.mount('/', StaticFiles(directory=HERE / 'static', html=True), name='static')

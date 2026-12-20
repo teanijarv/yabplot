@@ -2,15 +2,15 @@
 @font-face { font-family: Roboto; font-weight: 500; src: url(fonts/roboto-latin-500-normal.woff2) format('woff2'); }
 @font-face { font-family: 'Roboto Mono'; src: url(fonts/roboto-mono-latin-400-normal.woff2) format('woff2'); }
 
-/* colors of the docs: black and indigo, on white or slate */
+/* black, and a green of viridis and the logo: darker on white, so that it can be read. on white or slate, as the docs */
 :root {
   --page: #fff; --ground: #f6f7f9; --text: #212121; --quiet: #666; --line: #ddd; --field: #fff; --code: #f5f5f5;
-  --accent: #4051b5; --on-accent: #fff; --error: #b3261e; --warn: #7a5200;
+  --accent: #157a55; --on-accent: #fff; --error: #b3261e; --warn: #7a5200;
   color-scheme: light;
 }
 [data-theme=dark] {
   --page: #1e2129; --ground: #171920; --text: #dfe1e8; --quiet: #9a9eab; --line: #3a3e4a; --field: #262a34; --code: #262a34;
-  --accent: #8c9eff; --on-accent: #14161c; --error: #ff8a80; --warn: #e6b450;
+  --accent: #44bf70; --on-accent: #14161c; --error: #ff8a80; --warn: #e6b450;
   color-scheme: dark;
 }
 
@@ -25,13 +25,16 @@ a, .link, u { color: var(--accent); }
 h2 { margin: 0 0 10px; font-size: 14px; font-weight: 500; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
-header { display: flex; flex: none; gap: 12px; align-items: center; justify-content: space-between; min-height: 56px; padding: 0 20px; background: #0a0a0a; }
+/* always there, whatever is scrolled */
+header { position: sticky; top: 0; z-index: 3; display: flex; flex: none; gap: 12px; align-items: center; justify-content: space-between; height: 56px;
+         padding: 0 20px; background: #0a0a0a; }
 /* the logo has wide margins, only its middle is shown */
 h1 { width: 108px; height: 56px; margin: 0; overflow: hidden; }
 h1 img { display: block; height: 62px; margin: -3px 0 0 -42px; }
 nav { display: flex; flex-wrap: wrap; gap: 2px 20px; justify-content: flex-end; }
 nav a, nav button { padding: 0; border: 0; background: none; color: #ddd; font: inherit; text-decoration: none; cursor: pointer; }
 nav a:hover, nav button:hover { color: #fff; text-decoration: underline; }
+nav [aria-current] { color: #fff; }
 
 main { flex: 1; padding: 28px 24px 48px; }
 main.working { padding: 14px 20px 28px; background: var(--ground); }
@@ -64,6 +67,7 @@ summary { color: var(--accent); cursor: pointer; }
 #drop.over, #drop:hover { border-color: var(--accent); }
 #drop input, #add { position: absolute; width: 1px; height: 1px; opacity: 0; }
 #drop:focus-within { outline: 2px solid var(--accent); }
+#upload-message { text-align: center; }
 #upload-message:empty { display: none; }
 .center { text-align: center; }
 #start h3 { margin: 0 0 -8px; font-size: 14px; font-weight: 500; }
@@ -71,27 +75,35 @@ summary { color: var(--accent); cursor: pointer; }
 #samples button { display: flex; flex-direction: column; gap: 2px; width: 100%; height: 100%; padding: 6px 8px 8px; border: 1px solid var(--line);
                   border-radius: 2px; background: var(--page); color: var(--text); text-align: left; }
 #samples button:hover { border-color: var(--accent); }
-#samples button:not(:has(img)) { justify-content: center; border-style: dashed; }
 /* yabplot's figures are transparent with black text, so they are always shown on white */
-#samples img { width: 100%; aspect-ratio: 2.4; margin-bottom: 4px; object-fit: contain; background: #fff; }
+#samples img { width: 100%; aspect-ratio: 1.6; margin-bottom: 4px; padding: 6px; object-fit: contain; background: #fff; }
 #samples b { color: var(--accent); font-weight: 500; }
 
-/* with a file: the steps, the figure, and how it looks */
+/* with a file: the steps, the figure, how it looks, and the plot button. the top bar, the figure and the button stay
+   where they are, only the steps and options are scrolled. as a side panel in a wide window, see the end */
 #work { display: flex; flex-direction: column; gap: 12px; max-width: 1240px; margin: 0 auto; }
+/* in a narrow window its parts are in the column of the page, with the figure between them */
+#side, #options { display: contents; }
 #steps { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-start; margin: 0; }
-.step { display: flex; flex: 1 1 280px; gap: 10px; padding: 10px 14px; border: 1px solid var(--line); border-radius: 2px; background: var(--page); }
+#result { order: 1; }
+#look { order: 2; }
+#actions { order: 3; }
+.step { display: flex; flex: 1 1 280px; gap: 10px; }
+.step, #look { padding: 10px 14px; border: 1px solid var(--line); border-radius: 2px; background: var(--page); }
 .step > div { flex: 1; min-width: 0; }
-.step .num { width: 24px; height: 24px; font-size: 13px; }
-.step.now { border-color: var(--accent); }
-.step.now .num { background: none; color: var(--accent); }
+.step .num, .head .num { width: 24px; height: 24px; font-size: 13px; }
 .step p { margin: 0; font-size: 13px; }
-.step .head { display: flex; justify-content: space-between; gap: 8px; font-size: 14px; }
+.head { display: flex; gap: 10px; align-items: center; }
+.step .head { font-size: 14px; }
+.head .link { margin-left: auto; }
+#look .head { margin-bottom: 12px; }
 #file-names { font-family: 'Roboto Mono', monospace; overflow-wrap: anywhere; }
 #file-message:empty { display: none; }
 #column-field, #add-field { margin: 8px 0 0; }
 #add-field { display: block; cursor: pointer; }
 #plot-editor { margin-top: 10px; }
-#plot-editor .field { grid-template-columns: 54px minmax(0, 1fr); }
+#column-field, #plot-editor .field { grid-template-columns: 54px minmax(0, 1fr); }
+#plot-editor .field, #problem { margin-bottom: 6px; }
 #reason { margin: -2px 0 8px; }
 #atlas-names { margin-bottom: 10px; font-size: 13px; }
 #atlas-names a { display: block; margin-top: 4px; }
@@ -111,33 +123,55 @@ summary { color: var(--accent); cursor: pointer; }
 .stack { display: grid; gap: 6px; }
 .indent { padding-left: 23px; }
 
-#result { padding: 0 16px 14px; border: 1px solid var(--line); border-radius: 2px; background: var(--page); }
-#result > p.quiet, #figure > p { margin: 14px 0 0; }
-#tabs { display: flex; flex-wrap: wrap; gap: 18px; align-items: baseline; margin-bottom: 12px; padding-top: 12px; border-bottom: 1px solid var(--line); }
+#result { container-type: inline-size; padding: 0 16px 14px; border: 1px solid var(--line); border-radius: 2px; background: var(--page); }
+#tabs { display: flex; gap: 18px; align-items: flex-end; height: 44px; margin-bottom: 12px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+/* keeps its room, so that the figure does not move when the tabs come */
+#tabs[hidden] { display: flex !important; visibility: hidden; }
 #tabs button { padding: 0 0 8px; border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px; background: none; color: var(--quiet); }
 #tabs button[aria-selected=true] { border-color: var(--accent); color: var(--text); }
-#tabs #download { margin-left: auto; }
-#stale { color: var(--warn); font-size: 13px; }
+#download { align-self: center; margin-left: auto; padding: 3px 12px; border: 1px solid var(--accent); border-radius: 2px; text-decoration: none; }
+#download:hover { background: var(--accent); color: var(--on-accent); }
 #error { margin: 12px 0 0; }
-#figure img { display: block; max-width: 100%; max-height: 56vh; margin: 0 auto; }
+/* the figure, the 3D view and the code have the same height, so that nothing moves when the tab changes */
+#stage { position: relative; height: clamp(240px, 56cqw, 45vh); }
+#stage > div { height: 100%; }
+#figure { display: grid; place-items: center; }
+#figure img { width: 100%; height: 100%; object-fit: contain; }
 #figure.drawn, #scene { padding: 12px; background: #fff; }
-#scene { color: #666; }
-#scene canvas { display: block; width: 100%; height: 56vh; touch-action: none; }
+#figure.drawn { display: block; }
+#scene { display: flex; flex-direction: column; color: #666; }
+#scene canvas { display: block; flex: 1; width: 100%; min-height: 0; touch-action: none; }
 #scene p { margin: 0; font-size: 12px; }
-#scene .row { gap: 14px; margin-bottom: 8px; }
-#scene .link { color: #4051b5; font-size: 13px; }
+#scene .row { flex-wrap: wrap; gap: 0 14px; margin-bottom: 8px; }
+#scene .link { color: #157a55; font-size: 13px; white-space: nowrap; }
+/* in the place of the figure until it is there: the outline of each brain where it will be, filling from left to right */
+#loading { position: absolute; inset: 0; display: grid; place-items: center; padding: 12px; container-type: size; background: #fff; color: #666; }
+#loading p { position: absolute; bottom: 10px; margin: 0; padding: 2px 8px; background: #fffc; font-variant-numeric: tabular-nums; }
+#brains { position: relative; width: min(100%, 100cqh * var(--shape)); aspect-ratio: var(--shape); overflow: hidden; }
+.brain { position: absolute; aspect-ratio: 1; }
+.brain svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.brain path { fill: #eceef2; stroke: #c9cdd6; stroke-width: 1.5; stroke-linejoin: round; }
+.brain svg + svg { clip-path: inset(0 calc(100% - 100% * var(--done, 0)) 0 0); transition: clip-path .3s linear; }
+.brain svg + svg path { fill: #6fcf9f; stroke: #157a55; }
+/* takes no room, so that the tabs after it do not move */
+#tab-scene.busy::after { content: ''; position: absolute; width: 9px; height: 9px; margin: 6px 0 0 4px; border: 1.5px solid var(--line);
+                         border-top-color: var(--accent); border-radius: 50%; animation: turn 1s linear infinite; }
+@keyframes turn { to { transform: rotate(1turn); } }
+#code-panel { display: flex; flex-direction: column; }
 #code-panel .quiet { margin-bottom: 8px; }
-#warnings { margin: 10px 0 0; color: var(--warn); font-size: 13px; }
-pre { margin: 0; padding: 12px 14px; overflow-x: auto; background: var(--code); font: 13px/1.6 'Roboto Mono', monospace; }
+#warnings { max-height: 5em; margin: 10px 0 0; overflow-y: auto; color: var(--warn); font-size: 13px; }
+#warnings:empty { display: none; }
+pre { flex: 1; margin: 0; padding: 12px 14px; overflow: auto; background: var(--code); font: 13px/1.6 'Roboto Mono', monospace; }
 code { font-family: 'Roboto Mono', monospace; }
 
-#look { padding: 12px 16px 18px; border: 1px solid var(--accent); border-radius: 2px; background: var(--page); }
-#actions { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin-bottom: 14px; }
-#actions h2 { margin: 0 auto 0 0; }
-#actions button:not(.link) { height: 36px; padding: 0 24px; border: 1px solid var(--accent); border-radius: 2px; background: var(--accent); color: var(--on-accent); }
-#actions #cancel { background: none; color: var(--accent); }
+#actions { position: sticky; bottom: 0; z-index: 2; display: flex; gap: 10px; align-items: center; min-height: 56px; margin: 0 -20px; padding: 8px 20px;
+           border-top: 1px solid var(--line); background: var(--page); }
+#actions p { flex: 1; margin: 0; color: var(--quiet); font-size: 13px; line-height: 1.3; }
+#actions span { display: block; }
+#stale { color: var(--warn); }
+#actions button { height: 36px; padding: 0 16px; border: 1px solid var(--accent); border-radius: 2px; background: none; color: var(--accent); }
+#actions #render { min-width: 110px; background: var(--accent); color: var(--on-accent); font-weight: 500; }
 #actions button:disabled { opacity: .45; cursor: default; }
-#progress { color: var(--quiet); font-size: 13px; }
 #controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 18px 28px; align-items: start; }
 fieldset { display: flex; flex-direction: column; gap: 8px; min-width: 0; margin: 0; padding: 0; border: 0; }
 legend { padding: 0 0 4px; color: var(--accent); font-weight: 500; }
@@ -152,20 +186,52 @@ legend { padding: 0 0 4px; color: var(--accent); font-weight: 500; }
 .boxes { display: grid; grid-template-columns: 1fr 1fr; gap: 0 8px; }
 .boxes label { display: flex; gap: 7px; align-items: center; min-height: 24px; }
 
-/* the page about atlases and licences */
-main.text { display: block; padding: 20px 32px 40px; overflow-y: auto; }
-.text > * { max-width: 900px; }
-.text h2 { font-size: 18px; }
-.text h3 { margin: 24px 0 8px; font-size: 14px; font-weight: 500; }
+/* the page about the sources */
+.text > * { max-width: 940px; margin-inline: auto; }
+.text h2 { margin-bottom: 16px; font-size: 26px; }
+.text h3 { margin: 24px auto 8px; font-size: 14px; font-weight: 500; }
+.text .cite { margin: 14px auto 20px; padding: 18px 22px; border: 1px solid var(--accent); border-radius: 2px; background: color-mix(in srgb, var(--accent) 8%, var(--page)); }
+.cite h3 { margin: 0 0 6px; color: var(--accent); font-size: 16px; }
+.cite p { margin: 0; font-size: 15px; }
 .text .list { padding-left: 18px; list-style: disc; }
 .text table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 13px; }
 .text th, .text td { padding: 5px 14px 5px 0; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
 .text th { color: var(--quiet); font-weight: 400; }
 .text th:first-child { width: 32%; }
 .text th:nth-child(2) { width: 32%; }
-.text blockquote { margin: 0; padding-left: 12px; border-left: 3px solid var(--line); color: var(--quiet); }
+.text blockquote { margin: 0 auto; padding-left: 12px; border-left: 3px solid var(--line); color: var(--quiet); }
+.text table + p { margin-top: 12px; }
 
+/* high enough to see the figure and some options */
+@media (max-width: 1199px) and (min-height: 600px) {
+  #result { position: sticky; top: 56px; z-index: 1; }
+}
+#result { scroll-margin-top: 56px; }
+@media (max-width: 1199px) {
+  main.working { padding-bottom: 0; }
+}
+/* the page fills the window: the side panel on the left, the figure next to it */
+@media (min-width: 1200px) {
+  body:has(.working) { height: 100vh; overflow: hidden; }
+  main.working { min-height: 0; padding: 0; }
+  #work { display: grid; grid-template: minmax(0, 1fr) / 360px minmax(0, 1fr); gap: 0; max-width: none; height: 100%; }
+  #side { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--line); background: var(--page); }
+  #options { display: block; flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+  #steps { display: block; }
+  .step, #look { padding: 14px 16px; border-width: 0 0 1px; border-radius: 0; }
+  #look { padding-bottom: 24px; border: 0; }
+  #actions { position: static; margin: 0; padding: 8px 16px; }
+  #result { display: flex; flex-direction: column; margin: 14px; overflow-y: auto; }
+  #stage { flex: 1; height: auto; min-height: 260px; }
+}
 @media (max-width: 600px) {
+  header { gap: 4px; padding: 0 16px; }
+  nav { gap: 2px clamp(8px, 2.5vw, 14px); }
   main, main.working { padding: 14px 16px 28px; }
+  main.working { padding-bottom: 0; }
+  #actions { margin: 0 -16px; padding: 8px 16px; }
   #samples { grid-template-columns: 1fr 1fr; }
+  #result { padding: 0 12px 12px; }
+  #tabs { gap: 10px; }
+  #download { padding: 3px 8px; }
 }
