@@ -1,0 +1,14 @@
+# only what web/Dockerfile copies
+*
+!pyproject.toml
+!README.md
+!LICENSE
+!MANIFEST.in
+!yabplot
+!docs/assets/favicon.svg
+!web
+**/__pycache__
+**/*.egg-info
+web/.venv
+web/tests
+web/docs

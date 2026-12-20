@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>yabplot</title>
+  <link rel="icon" href="favicon.svg">
+  <link rel="stylesheet" href="style.css">
+  <script>
+    // before the page is drawn, so that it does not flash in the other theme
+    const saved = localStorage.getItem('theme')
+    const dark = saved ? saved === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches
+    document.documentElement.dataset.theme = dark ? 'dark' : 'light'
+  </script>
+  <script type="importmap">{"imports": {"three": "./vendor/three/three.module.min.js"}}</script>
+  <script type="module" src="theme.js"></script>
+  <script type="module" src="cite.js"></script>
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <header>
+    <h1><a href="./"><img src="logo.svg" alt="yabplot-web"></a></h1>
+    <nav>
+      <!-- in a new tab, as leaving the page deletes the file -->
+      <a href="sources.html" target="_blank">citation</a>
+      <a href="server.html" target="_blank">server load</a>
+      <a href="https://teanijarv.github.io/yabplot/" target="_blank">docs</a>
+      <a class="wide" href="https://github.com/teanijarv/yabplot" target="_blank">github</a>
+      <a href="https://github.com/teanijarv/yabplot/issues/new" target="_blank">report a problem</a>
+      <button id="theme" type="button"></button>
+    </nav>
+  </header>
+
+  <main>
+    <div id="start">
+      <h2 class="title">brain figures from your own data</h2>
+      <p>no programming: three steps, and every figure comes with the python code that drew it.</p>
+      <ol class="intro">
+        <li><span class="num">1</span><span><b>your file</b><small>values per region or tract, a matrix, a NIfTI map, or values on the surface</small></span></li>
+        <li><span class="num">2</span><span><b>what to draw</b><small>the type of plot and the atlas that fit your names, suggested for you</small></span></li>
+        <li><span class="num">3</span><span><b>how it looks</b><small>views, colors and style, then download the figure</small></span></li>
+      </ol>
+      <label id="drop">
+        <input id="file" type="file" multiple>
+        <span>drop a file here, or <u>choose one</u></span>
+        <small>table or matrix (csv, tsv, xlsx, npy), volume (nii), surface values (gii). left and right can be two files<span id="limit"></span></small>
+      </label>
+      <p id="privacy" hidden><b>do not upload sensitive data</b>, or anything that could identify a person. your file is only used to
+        draw your figures, and deleted when you close the page or after <span id="keep"></span> without use. <a href="server.html#counted" target="_blank">what is counted</a></p>
+      <p id="upload-message" role="status"></p>
+      <p class="center"><button id="no-data" type="button" class="link">no file? draw an atlas without data</button></p>
+      <h3>or start from an example</h3>
+      <ul id="samples"></ul>
+    </div>
+
+    <form id="work" autocomplete="off" hidden>
+      <div id="side">
+        <div id="options">
+          <ol id="steps">
+            <li class="step">
+              <span class="num">1</span>
+              <div>
+                <p class="head"><b>your file</b><button id="reset" type="button" class="link">use another file</button></p>
+                <p id="file-names"></p>
+                <p id="file-summary" class="quiet"></p>
+                <p id="file-message" role="status"></p>
+                <label id="column-field" class="field" hidden><span>values</span><select id="column"></select></label>
+                <label id="add-field" hidden>
+                  <input id="add" type="file" multiple>
+                  <span><u id="add-text"></u></span>
+                </label>
+              </div>
+            </li>
+            <li class="step">
+              <span class="num">2</span>
+              <div>
+                <p class="head"><b>what to draw</b><button id="plot-toggle" type="button" class="link" aria-expanded="false" aria-controls="plot-editor">change</button></p>
+                <p id="plot-summary"></p>
+                <div id="plot-editor" hidden>
+                  <p id="problem" class="bad" hidden></p>
+                  <label class="field"><span>type</span><select id="plot"></select></label>
+                  <label id="atlas-field" class="field"><span>atlas</span><select id="atlas"></select></label>
+                  <p id="reason" class="quiet"></p>
+                  <details id="atlas-names"><summary></summary><a id="template" download>download a csv with these names</a><ul></ul></details>
+                  <div id="match" role="status"></div>
+                </div>
+              </div>
+            </li>
+          </ol>
+
+          <section id="look" aria-labelledby="look-title">
+            <p class="head"><span class="num">3</span><b id="look-title">how it looks</b><button id="defaults" type="button" class="link">back to defaults</button></p>
+            <div id="controls"></div>
+          </section>
+        </div>
+        <div id="actions">
+          <p>
+            <span id="stale" hidden>the options have changed</span>
+            <span id="progress" role="status"></span>
+            <span id="load" hidden></span>
+          </p>
+          <button id="cancel" type="button" hidden>cancel</button>
+          <button id="render" type="submit">plot</button>
+        </div>
+      </div>
+
+      <div id="result">
+        <div id="tabs" role="tablist" hidden>
+          <button id="tab-figure" role="tab" type="button" aria-controls="figure" aria-selected="true">figure</button>
+          <button id="tab-scene" role="tab" type="button" aria-controls="scene" aria-selected="false">3d view</button>
+          <button id="tab-code" role="tab" type="button" aria-controls="code-panel" aria-selected="false">python code</button>
+          <a id="download" download="figure.png">download png</a>
+        </div>
+        <p id="error" role="alert" hidden></p>
+        <div id="stage">
+          <div id="figure" role="tabpanel" aria-labelledby="tab-figure"></div>
+          <div id="scene" role="tabpanel" aria-labelledby="tab-scene" hidden></div>
+          <div id="code-panel" role="tabpanel" aria-labelledby="tab-code" hidden>
+            <p class="quiet">this is the code that drew the figure. run it next to your file to get the same one. <button id="copy" type="button" class="link">copy</button></p>
+            <pre><code id="code"></code></pre>
+          </div>
+          <aside id="cite" role="status" hidden>
+            <p><b>is it for a paper?</b> then please cite yabplot:</p>
+            <p class="quiet">Anijärv, T. E. (2026). yabplot: yet another brain plot for unified neuroimaging visualization in Python. <i>JOSS</i>, 11(128), 11157. <a href="https://doi.org/10.21105/joss.11157" target="_blank">doi:10.21105/joss.11157</a></p>
+            <p><button type="button" class="link" data-copy="citation">copy citation</button> <button type="button" class="link" data-copy="bibtex">copy bibtex</button></p>
+            <button id="cite-close" type="button" aria-label="close">×</button>
+          </aside>
+          <div id="loading" hidden><div id="brains"></div><p id="loading-text"></p></div>
+        </div>
+        <ul id="warnings"></ul>
+      </div>
+    </form>
+  </main>
+</body>
+</html>

@@ -31,6 +31,7 @@ dependencies = [
 [project.urls]
 Homepage = "https://github.com/teanijarv/yabplot"
 Documentation = "https://teanijarv.github.io/yabplot/"
+"Web app" = "https://yabplot.serve.scilifelab.se/"
 Issues = "https://github.com/teanijarv/yabplot/issues"
 Paper = "https://doi.org/10.21105/joss.11157"
 

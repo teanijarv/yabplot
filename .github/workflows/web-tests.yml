@@ -1,0 +1,49 @@
+name: web-tests
+# Runs the tests of the web app (web/tests) with the yabplot of the same commit, so that a change in
+# yabplot that breaks the app is seen. Chromium is installed for the test of the 3D view.
+on:
+  push:
+    branches:
+      - main
+      - web-app
+    paths:
+      - 'web/**'
+      - 'yabplot/**'
+      - '.github/workflows/web-tests.yml'
+  pull_request:
+    branches:
+      - main
+    paths:
+      - 'web/**'
+      - 'yabplot/**'
+      - '.github/workflows/web-tests.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Cache downloaded data
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/yabplot
+          key: yabplot-data-${{ hashFiles('**/registry.txt') }}
+          restore-keys: |
+            yabplot-data-
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.11"
+
+      - name: Install
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgl1 xvfb
+          uv sync --project web --frozen
+          uv run --project web playwright install --with-deps chromium
+
+      - name: Run tests
+        run: xvfb-run -a uv run --project web pytest web/tests
