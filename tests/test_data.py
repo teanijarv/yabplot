@@ -46,7 +46,7 @@ def test_get_atlas_regions_invalid():
 
 def test_resources_page_lists_everything():
     """docs/resources.md names every resource; if not, run scripts/resources/ again."""
-    page = (Path(__file__).parent.parent / 'docs' / 'resources.md').read_text()
+    page = (Path(__file__).parent.parent / 'docs' / 'resources.md').read_text(encoding='utf-8')
     for names in get_available_resources().values():
         for name in names:
             assert any(f in page for f in (f"'{name}'", f"`{name}`", f"<code>{name}</code>")), name

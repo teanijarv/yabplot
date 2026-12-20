@@ -1,4 +1,5 @@
 import os
+import functools
 import numpy as np
 import pyvista as pv
 import warnings
@@ -211,6 +212,13 @@ def prepare_plotter(ax, display_type, sel_views, layout, figsize, view_width=3.5
 
     return ax, display_type, figsize
 
+@functools.cache
+def edge_smoothing():
+    # 'fxaa', or 'ssaa' where vtk draws through egl/osmesa (linux without a screen): pyvista swaps
+    # fxaa for ssaa there anyway, with a warning on every figure
+    from pyvista.plotting.utilities.gl_checks import uses_egl
+    return 'ssaa' if uses_egl() else 'fxaa'
+
 def setup_plotter(sel_views, layout, figsize, display_type, needs_bottom_row=True, cbar=True):
     """
     initializes the pyvista plotter with the correct shape and window size. the bottom row for the
@@ -256,7 +264,7 @@ def setup_plotter(sel_views, layout, figsize, display_type, needs_bottom_row=Tru
     # the see-through brain behind depth-peeled meshes. the scale=5 screenshot of 'matplotlib' is
     # smooth without it; the window-size pictures of 'pyvista' and 'object' get the cheap fxaa
     if display_type == 'matplotlib': plotter.disable_anti_aliasing()
-    elif display_type != 'interactive': plotter.enable_anti_aliasing('fxaa')
+    elif display_type != 'interactive': plotter.enable_anti_aliasing(edge_smoothing())
     return plotter, ncols, nrows
 
 def add_shader(actor, name):
@@ -558,7 +566,7 @@ def finalize_plot(plotter, export_path, display_type, ax=None, cbar=True, cbar_i
         else:
             # surfaces are drawn at the size they are shown (the size shrink_screenshot gives),
             # fxaa smooths their edges
-            plotter.enable_anti_aliasing('fxaa')
+            plotter.enable_anti_aliasing(edge_smoothing())
             img = take_screenshot(plotter, (w * 5 // shrink, h * 5 // shrink))
             scale = img.shape[1] / w
             shrink = 1
