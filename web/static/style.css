@@ -284,5 +284,7 @@ figcaption { margin-bottom: 12px; color: var(--quiet); font-size: 12px; }
   #samples { grid-template-columns: 1fr 1fr; }
   #result { padding: 0 12px 12px; }
   #tabs { gap: 10px; }
+  /* room for the circle while the 3D view loads */
+  #tab-scene { margin-right: 8px; }
   #download { padding: 3px 8px; }
 }
