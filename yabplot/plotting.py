@@ -35,7 +35,7 @@ from .scene import (
     get_view_configs, prepare_plotter, setup_plotter, add_context_to_view,
     set_camera, finalize_plot, get_shading_preset,
     add_shader, get_outline_kwargs, add_outline_to_view, add_region_outlines_to_view, add_mesh_once,
-    shared_actors
+    shared_actors, _CONTEXT_SHELLS
 )
 
 from .labels import start_labels, add_label_mesh, label_view_width, region_ids_per_cell, labels_off
@@ -780,8 +780,10 @@ def plot_subcortical(data=None, atlas=None, custom_atlas_path=None,
         view. Regions made transparent with `nan_alpha` get no outline. With
         `plot_regions_separately`, each region gets its own outline, and 'flat' has none by default.
     bmesh_style : {'default', 'glass'}, optional
-        Look of the context brain. 'default' has the same transparency everywhere, 'glass' is clear
-        in the middle and darker towards the edges, so it covers less of the data.
+        Look of the context brain. 'default' has the same transparency everywhere and the look of
+        `style` ('toon' and 'flat' add an outline behind the data, not with ``outline=False`` or in
+        'interactive'), 'glass' is clear in the middle and darker towards the edges, so it covers
+        less of the data.
     labels : bool, str, list, numpy.ndarray or dict, optional
         Write region names on the figure. Default None (no labels). True labels every region that
         shows in a view; a name, a list of names or a bool array (one value per region, in the order
@@ -905,8 +907,8 @@ def plot_subcortical(data=None, atlas=None, custom_atlas_path=None,
 
                 indiv_plotter = pv.Plotter(off_screen=True, window_size=region_window_size)
                 indiv_plotter.set_background('white')
-                add_context_to_view(indiv_plotter, ctx_meshes, cfg['side'], bmesh_alpha,
-                                    bmesh_color, bmesh_style, **shading_params)
+                add_context_to_view(indiv_plotter, ctx_meshes, cfg['side'], bmesh_alpha, bmesh_color,
+                                    bmesh_style, style, outline is not False, **shading_params)
 
                 region_actors = {}
                 for name, mesh in meshes.items():
@@ -962,6 +964,8 @@ def plot_subcortical(data=None, atlas=None, custom_atlas_path=None,
                                  values=d_data if data is not None else None)
     ax, display_type, figsize = prepare_plotter(ax, display_type, sel_views, layout, figsize,
                                                 label_view_width(region_labels), cbar)
+    # the context outline needs vtk shaders, which the browser (vtk.js) in 'interactive' may skip
+    ctx_outline = outline is not False and display_type != 'interactive'
     needs_bottom = (data is not None)
     plotter, ncols, nrows = setup_plotter(sel_views, layout, figsize, display_type,
                                           needs_bottom_row=needs_bottom, cbar=cbar)
@@ -976,9 +980,9 @@ def plot_subcortical(data=None, atlas=None, custom_atlas_path=None,
     for i, (view_name, cfg) in enumerate(sel_views.items()):
         plotter.subplot(i // ncols, i % ncols)
 
-        # add context (uses style kwargs for consistent lighting)
+        # add context
         add_context_to_view(plotter, ctx_meshes, cfg['side'], bmesh_alpha, bmesh_color,
-                            bmesh_style, **shading_params)
+                            bmesh_style, style, ctx_outline, **shading_params)
 
         # add regions
         outlined = []
@@ -1045,6 +1049,7 @@ def clear_cache():
     global _STATIC_CACHE
     _STATIC_CACHE.clear()
     _CONTACT_CACHE.clear()
+    _CONTEXT_SHELLS.clear()
     gc.collect()
     print("geometry cache cleared.")
 
@@ -1189,8 +1194,10 @@ def plot_tracts(data=None, atlas=None, custom_atlas_path=None,
         streamlines, and `line_width` in `tract_kwargs` has no effect. Transparent tracts get
         no outline.
     bmesh_style : {'default', 'glass'}, optional
-        Look of the context brain. 'default' has the same transparency everywhere, 'glass' is clear
-        in the middle and darker towards the edges, so it covers less of the data.
+        Look of the context brain. 'default' has the same transparency everywhere and the look of
+        `style` ('toon' and 'flat' add an outline behind the data, not with ``outline=False`` or in
+        'interactive'), 'glass' is clear in the middle and darker towards the edges, so it covers
+        less of the data.
     labels : bool, str, list, numpy.ndarray or dict, optional
         Write tract names on the figure. Default None (no labels). True labels every tract that
         shows in a view; a name, a list of names or a bool array (one value per tract, in the order
@@ -1263,9 +1270,12 @@ def plot_tracts(data=None, atlas=None, custom_atlas_path=None,
     needs_bottom = (data is not None and not orientation_coloring)
     plotter, ncols, nrows = setup_plotter(sel_views, layout, figsize, display_type,
                                            needs_bottom_row=needs_bottom, cbar=cbar)
-    plotter.enable_depth_peeling(number_of_peels=10)
+    for ren in plotter.renderers:
+        ren.enable_depth_peeling(number_of_peels=10)
     shading_params = get_shading_preset(style)
     outline_kwargs = get_outline_kwargs(outline, style, line_width=0.35)
+    # the context outline needs vtk shaders, which the browser (vtk.js) in 'interactive' may skip
+    ctx_outline = outline is not False and display_type != 'interactive'
     scalar_bar_mapper = None
 
     # pre-calculate side tokens for all tracts to avoid regex in loops
@@ -1281,8 +1291,9 @@ def plot_tracts(data=None, atlas=None, custom_atlas_path=None,
     for i, (view_name, cfg) in enumerate(sel_views.items()):
         plotter.subplot(i // ncols, i % ncols)
 
-        # add context (passed shading params to context mesh)
-        add_context_to_view(plotter, ctx_meshes, cfg['side'], bmesh_alpha, bmesh_color, bmesh_style, **shading_params)
+        # add context
+        add_context_to_view(plotter, ctx_meshes, cfg['side'], bmesh_alpha, bmesh_color, bmesh_style,
+                            style, ctx_outline, **shading_params)
 
         # add tracts
         for name in tract_names:
@@ -1682,8 +1693,10 @@ def plot_connectome(matrix=None, atlas=None, custom_atlas_path=None,
         or a dict to change its look, e.g. ``{'color': 'gray', 'line_width': 1.0}`` (width in mm,
         default is black and 0.4).
     bmesh_style : {'default', 'glass'}, optional
-        Look of the context brain. 'default' has the same transparency everywhere, 'glass' is clear
-        in the middle and darker towards the edges, so it covers less of the data.
+        Look of the context brain. 'default' has the same transparency everywhere and the look of
+        `style` ('toon' and 'flat' add an outline behind the data, not with ``outline=False`` or in
+        'interactive'), 'glass' is clear in the middle and darker towards the edges, so it covers
+        less of the data.
     labels : bool, str, list, numpy.ndarray or dict, optional
         Write node (region) names on the figure. Default None (no labels). True labels every node
         that shows in a view; a name, a list of names or a bool array (one value per node, in the
@@ -1846,6 +1859,8 @@ def plot_connectome(matrix=None, atlas=None, custom_atlas_path=None,
                                           needs_bottom_row=needs_bottom, cbar=cbar)
     shading_params = get_shading_preset(style)
     outline_kwargs = get_outline_kwargs(outline, style, line_width=0.4)
+    # the context outline needs vtk shaders, which the browser (vtk.js) in 'interactive' may skip
+    ctx_outline = outline is not False and display_type != 'interactive'
     node_mapper, edge_mapper = None, None
 
     # one sphere per node for the labels, the names go beside the nodes
@@ -1858,7 +1873,8 @@ def plot_connectome(matrix=None, atlas=None, custom_atlas_path=None,
     # render loop over views
     for i, (view_name, cfg) in enumerate(sel_views.items()):
         plotter.subplot(i // ncols, i % ncols)
-        add_context_to_view(plotter, bmesh, cfg['side'], bmesh_alpha, bmesh_color, bmesh_style, **shading_params)
+        add_context_to_view(plotter, bmesh, cfg['side'], bmesh_alpha, bmesh_color, bmesh_style,
+                            style, ctx_outline, **shading_params)
 
         if outline_kwargs:
             add_outline_to_view(plotter, nodes_mesh, **outline_kwargs)
@@ -1990,8 +2006,10 @@ def plot_voxelwise(nii_path, threshold='95%', n_levels=20, ax=None, cbar=True, c
         or a dict to change its look, e.g. ``{'color': 'gray', 'line_width': 1.0}`` (width in mm,
         default is black and 0.6).
     bmesh_style : {'default', 'glass'}, optional
-        Look of the context brain. 'default' has the same transparency everywhere, 'glass' is clear
-        in the middle and darker towards the edges, so it covers less of the data.
+        Look of the context brain. 'default' has the same transparency everywhere and the look of
+        `style` ('toon' and 'flat' add an outline behind the data, not with ``outline=False`` or in
+        'interactive'), 'glass' is clear in the middle and darker towards the edges, so it covers
+        less of the data.
     labels : bool, list or dict, optional
         Label the clusters: groups of touching voxels beyond the threshold (positive and negative
         apart), numbered by size from the biggest. Default None (no labels). True writes the
@@ -2129,9 +2147,12 @@ def plot_voxelwise(nii_path, threshold='95%', n_levels=20, ax=None, cbar=True, c
                                                 label_view_width(region_labels), cbar)
 
     plotter, ncols, nrows = setup_plotter(sel_views, layout, figsize, display_type, cbar=cbar)
-    plotter.enable_depth_peeling(number_of_peels=20)
+    for ren in plotter.renderers:
+        ren.enable_depth_peeling(number_of_peels=20)
     shading_params = get_shading_preset(style)
     outline_kwargs = get_outline_kwargs(outline, style)
+    # the context outline needs vtk shaders, which the browser (vtk.js) in 'interactive' may skip
+    ctx_outline = outline is not False and display_type != 'interactive'
     scalar_bar_mapper = None
 
     # outline of the clusters and thinner lines every few levels, like a contour map
@@ -2199,7 +2220,7 @@ def plot_voxelwise(nii_path, threshold='95%', n_levels=20, ax=None, cbar=True, c
 
         def add_brain():
             for actor in add_context_to_view(plotter, ctx_meshes, cfg['side'], bmesh_alpha, bmesh_color,
-                                             bmesh_style, **shading_params):
+                                             bmesh_style, style, ctx_outline, **shading_params):
                 set_depth_offset(actor, 0.0)
 
         # relative addition order

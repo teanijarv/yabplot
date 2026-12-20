@@ -6,10 +6,14 @@ repo_name: teanijarv/yabplot
 extra_css:
   - assets/custom.css
 
+extra_javascript:
+  - assets/gallery.js
+  - assets/resources.js
+
 theme:
   icon:
     logo: material/brain
-  favicon: material/brain
+  favicon: assets/favicon.svg
   name: material
   font:
     text: Roboto
@@ -54,10 +58,19 @@ plugins:
   - mkdocs-jupyter:
       execute: false
 
+markdown_extensions:
+  - admonition
+  - attr_list
+  - md_in_html
+  - pymdownx.details
+  - pymdownx.highlight
+  - pymdownx.superfences
+
 nav:
   - home: index.md
+  - gallery: gallery.md
+  - resources: resources.md
   - tutorials:
-      - available atlases: tutorials/available_atlases.ipynb
       - getting started: tutorials/getting_started.ipynb
       - data mapping: tutorials/data_mapping.ipynb
       - plot styling: tutorials/plot_styling.ipynb
@@ -76,3 +89,4 @@ nav:
       - helper utilities: reference/utils.md
       - mesh utilities: reference/mesh.md
       - custom atlas building: reference/atlas_builder.md
+  - citation: citation.md

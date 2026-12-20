@@ -75,12 +75,13 @@ def test_plot_cortical_pandas():
     yab.plot_cortical(data=pd.Series({'L_precuneus': 1.0}), atlas='aparc', views=['left_lateral'])
 
 def test_clear_cache_contacts():
-    """Verify that clear_cache also empties the outline contact cache."""
+    """Verify that clear_cache also empties the outline caches."""
     from yabplot.mesh import _CONTACT_CACHE
+    from yabplot.scene import _CONTEXT_SHELLS
     yab.plot_subcortical(atlas='aseg', style='toon', views=['left_lateral'])
-    assert len(_CONTACT_CACHE) > 0
+    assert len(_CONTACT_CACHE) > 0 and len(_CONTEXT_SHELLS) > 0
     yab.clear_cache()
-    assert len(_CONTACT_CACHE) == 0
+    assert len(_CONTACT_CACHE) == 0 and len(_CONTEXT_SHELLS) == 0
 
 def test_plot_cortical_contours():
     """Verify that contours are drawn for the selected regions and a wrong-sized mask is rejected."""
@@ -139,6 +140,38 @@ def test_voxelwise_outline_signed(tmp_path):
     assert len(plotter.renderers[0].actors) == 4
     plotter.close()
 
+def test_context_outline():
+    """Verify that the toon context outline is behind the data, its depth-only copy is unseen,
+    and depth peeling still shows the back of the brain."""
+    from yabplot.scene import add_context_to_view, get_shading_preset
+    brain = pv.Sphere(radius=20, theta_resolution=80, phi_resolution=80)
+
+    def render(data=False, peel=False, **kwargs):
+        plotter = pv.Plotter(off_screen=True, window_size=(400, 400))
+        plotter.set_background('white')
+        if peel:
+            plotter.enable_depth_peeling(10)
+        add_context_to_view(plotter, {'both': brain}, 'both', 0.15, 'lightgray', style='toon',
+                            **get_shading_preset('toon'), **kwargs)
+        if data:
+            # above the brain, behind the outline
+            plotter.add_mesh(pv.Sphere(radius=4, center=(0, 20, -12)), color='red', lighting=False)
+        plotter.camera_position = [(0, 0, 100), (0, 0, 0), (0, 1, 0)]
+        plotter.camera.parallel_projection = True
+        plotter.camera.parallel_scale = 22
+        img = plotter.screenshot(return_img=True).astype(int)
+        plotter.close()
+        return img
+
+    # 9.1 px per mm: top of the brain on row 18, the outline above it
+    img = render()
+    assert img[16, 200].max() < 160
+    assert img[200, 200].min() > 225
+    assert render(outline=False)[16, 200].min() == 255
+    assert render(data=True)[16, 200].tolist() == [255, 0, 0]
+    # the outline must not thin the fill
+    assert abs(render(peel=True)[200, 200] - render(peel=True, outline=False)[200, 200]).max() <= 2
+
 @pytest.mark.parametrize("name", yab.scene.SHADERS)
 def test_shaders(name):
     """Verify that a shaded surface is visible (it vanishes if the shader fails) and not in a single color."""
@@ -155,6 +188,12 @@ def test_plot_subcortical():
 def test_plot_tracts():
     """Smoke test: verify that plot_tracts renders with standard atlas."""
     yab.plot_tracts(atlas='xtract_tiny', display_type='matplotlib')
+
+def test_tracts_depth_peeling_all_views():
+    """Verify that every view is depth peeled, not only the first."""
+    plotter = yab.plot_tracts(atlas='xtract_tiny', views=['left_lateral', 'superior'], display_type='object')
+    assert all(ren.GetUseDepthPeeling() for ren in plotter.renderers)
+    plotter.close()
 
 def test_plot_vertexwise():
     """Smoke test: verify that plot_vertexwise renders with custom meshes."""

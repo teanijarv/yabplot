@@ -2,6 +2,7 @@ import os
 import numpy as np
 import pyvista as pv
 import warnings
+from collections import OrderedDict
 
 from .mesh import make_outline_mesh, find_region_contacts, make_structure_outline
 
@@ -26,7 +27,22 @@ SHADERS = {
         float rim = pow(1.0 - abs(normalVCVSOutput.z), 2.5);
         gl_FragData[0] = vec4(0.5 * ambientColor, min(gl_FragData[0].a * (0.2 + 3.7 * rim), 1.0));
     ''',
+    # context brain in 'toon': the two steps of shadow, stronger so they show through
+    'toon_context': '''
+        float light = dot(normalVCVSOutput, normalize(vec3(-0.35, 0.45, 1.0)));
+        float shade = 0.50 + 0.275 * smoothstep(0.335, 0.365, light) + 0.225 * smoothstep(0.665, 0.695, light);
+        gl_FragData[0].rgb = ambientColor * shade;
+    ''',
+    # context brain in 'soft': a haze, denser towards the edges
+    'haze': '''
+        float rim = pow(1.0 - abs(normalVCVSOutput.z), 2.0);
+        gl_FragData[0] = vec4(ambientColor, min(gl_FragData[0].a * (0.5 + 4.0 * rim), 1.0));
+    ''',
 }
+
+# context brain per style: its shader, and an outline around the outside or also along the folds
+CONTEXT_SHADERS = {'toon': 'toon_context', 'soft': 'haze'}
+CONTEXT_OUTLINES = {'toon': 'outside', 'flat': 'folds'}
 
 def get_shading_preset(style_name):
     """
@@ -278,29 +294,80 @@ def shared_actors(display_type):
     view keeps its own actors there."""
     return {} if display_type != 'interactive' else None
 
-def add_context_to_view(plotter, bmesh, view_side, alpha, color, bmesh_style='default', **kwargs):
+def add_context_to_view(plotter, bmesh, view_side, alpha, color, bmesh_style='default', style=None,
+                        outline=True, **kwargs):
     """
-    Adds context mesh. Lighting parameters are passed via **kwargs. Returns the added actors.
+    Adds context mesh. Lighting parameters of `style` are passed via **kwargs. Returns the added actors.
 
     Styles:
-    - 'default': The same transparency everywhere.
+    - 'default': The same transparency everywhere, in the look of `style` (CONTEXT_SHADERS,
+                 CONTEXT_OUTLINES). outline=False leaves out the outlines.
     - 'glass':   Clear in the middle and darker towards the edges.
     """
     if bmesh_style not in ('default', 'glass'):
         print(f"Warning: Context brain style '{bmesh_style}' not found. Using 'default'. Options: ['default', 'glass']")
     actors = []
     if not bmesh: return actors
+    shader = 'glass' if bmesh_style == 'glass' else CONTEXT_SHADERS.get(style)
+    lines = CONTEXT_OUTLINES.get(style) if outline and bmesh_style != 'glass' else None
     for h, mesh in bmesh.items():
         if (view_side == 'L' and h == 'R') or (view_side == 'R' and h == 'L'): continue
         actor = plotter.add_mesh(mesh, color=color, opacity=alpha,
                                  smooth_shading=True, show_edges=False,
                                  **kwargs)
-        if bmesh_style == 'glass':
+        if shader == 'glass':
             actor.prop.culling = 'back'
+        # transparency set in the shader
+        if shader in ('glass', 'haze'):
             actor.ForceTranslucentOn()
-            add_shader(actor, 'glass')
+        add_shader(actor, shader)
         actors.append(actor)
+        if lines:
+            actors += add_context_outline(plotter, mesh, color, folds=(lines == 'folds'))
     return actors
+
+def push_back(actor, near, far):
+    """
+    Draws an actor behind everything else by moving its depth from [0, 1] into [near, far].
+    """
+    actor.GetShaderProperty().AddFragmentShaderReplacement(
+        '//VTK::Depth::Impl', True,
+        f'//VTK::Depth::Impl\ngl_FragDepth = {near} + {far - near} * gl_FragCoord.z;\n', False)
+
+# outline shells of the last context brains, kept with their mesh so its id isn't reused
+_CONTEXT_SHELLS = OrderedDict()
+_CONTEXT_SHELLS_LIMIT = 8
+
+def add_context_outline(plotter, mesh, color, folds=False, line_width=0.5):
+    """
+    Outline of the context brain behind the data: a copy of the brain that only writes depth, and
+    the outline shell in a darker `color`. Only the outer outline shows, or also the folds with
+    `folds`. Returns the added actors.
+    """
+    key = (id(mesh), mesh.n_points, hash(np.asarray(mesh.points)[::101].tobytes()), line_width)
+    if key in _CONTEXT_SHELLS:
+        _CONTEXT_SHELLS.move_to_end(key)
+    else:
+        _CONTEXT_SHELLS[key] = (mesh, make_outline_mesh(mesh, line_width))
+        if len(_CONTEXT_SHELLS) > _CONTEXT_SHELLS_LIMIT:
+            _CONTEXT_SHELLS.popitem(last=False)
+    shell = _CONTEXT_SHELLS[key][1]
+
+    # own name, the default (from the mesh) would take the fill's place in plotter.actors
+    brain = plotter.add_mesh(mesh, color=color, lighting=False, reset_camera=False,
+                             name=f'context_depth_{id(mesh)}')
+    # alpha 0 isn't drawn at all
+    brain.GetShaderProperty().AddFragmentShaderReplacement(
+        '//VTK::Light::Impl', True, '//VTK::Light::Impl\ngl_FragData[0].a = 0.0001;\n', False)
+    push_back(brain, 0.998, 0.999)
+    # translucent pass, an opaque line breaks the depth peeling of the fill
+    line = plotter.add_mesh(shell, color=np.array(pv.Color(color).float_rgb) * 0.65, lighting=False,
+                            culling='front', reset_camera=False)
+    line.ForceTranslucentOn()
+    push_back(line, *((0.998, 0.999) if folds else (0.999, 1.0)))
+    # same framing as without outline
+    line.UseBoundsOff()
+    return [brain, line]
 
 def get_outline_kwargs(outline, style, line_width=0.6):
     """

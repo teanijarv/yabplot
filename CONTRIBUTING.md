@@ -30,5 +30,11 @@ uv pip install -e ".[docs]"
 uv pip install pytest
 ```
 
+## docs pages
+
+`docs/gallery.md` and `docs/resources.md` are made by `scripts/gallery/` and `scripts/resources/`:
+`render.py` draws the pictures and `page.py` writes the page. change the scripts and run them again
+rather than editing the pages.
+
 ## community
 by contributing, you agree to abide by our [code of conduct](CODE_OF_CONDUCT.md).
