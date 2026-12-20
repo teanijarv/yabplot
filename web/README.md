@@ -71,7 +71,7 @@ uv run --project web web/samples.py       # draw the pictures of the examples ag
 
 next to the plot button, the online page says how busy the server is: "free now", or how many figures are before a new one and about how long they take (`/api/load`, from the queue and `SECONDS`). it asks again every 10 seconds while the page is visible. "server load" in the menu (`static/server.html`, `/api/server`) has that and the numbers of the last 24 hours, which start from zero when the server does.
 
-with `--counts FOLDER` the app also keeps totals per day (`counts.py`): page opens, figures, failures, waiting times, plot types and atlases, in one table, `counts.csv`. nothing about visitors or their files is kept, and the page says so. the image uses `/data`: on Serve, add that mount path in the project (Settings, Storage) and choose it in the app's settings. the log says whether the totals are kept, and without the folder the page leaves them out. to start again from zero, delete `counts.csv`.
+with `--counts FOLDER` the app also keeps totals per day (`counts.py`): page opens, figures, failures, waiting times, plot types and atlases, in one table, `counts.csv`. nothing about visitors or their files is kept, and the page says so. the image uses `/home/data`, the default mount path of a project on Serve: choose it under "Storage" in the app's settings. the log says whether the totals are kept, and without the folder the page leaves them out. to start again from zero, delete `counts.csv`.
 
 if Serve gives the app other resources, change the sentence about them in `static/server.html`.
 
